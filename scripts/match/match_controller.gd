@@ -2,7 +2,7 @@ class_name MatchController
 extends Node3D
 ## Runs one match: spawning, scoring, objectives, 6-tier killstreaks, pickups and result.
 
-signal player_killed(victim: Combatant, headshot: bool)
+signal player_killed(victim: Combatant, headshot: bool, weapon_name: String)
 signal kill_logged(killer: Combatant, victim: Combatant, weapon_name: String, headshot: bool)
 signal event_logged(text: String, color: Color)
 signal reward(text: String, points: int)
@@ -76,6 +76,8 @@ var _dropped: Array[DroppedWeapon] = []
 var _pending_strikes: Array[Dictionary] = []
 var _clock := 0.0
 var _point_views: Array[StandardMaterial3D] = []
+## Real-time deadline of the active kill hit-stop (0 = inactive).
+var _hit_stop_until_ms := 0
 
 @onready var arena: Arena = $Arena
 @onready var actors: Node3D = $Actors
@@ -92,6 +94,12 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	# The match is over: stop the battlefield sounds instead of letting them
+	# play on until the process leaves.
+	Sfx.stop_all()
+	if _hit_stop_until_ms > 0:
+		_hit_stop_until_ms = 0
+		Engine.time_scale = 1.0
 	_pending_strikes.clear()
 	_respawns.clear()
 	_multikill.clear()
@@ -100,6 +108,25 @@ func _exit_tree() -> void:
 	combatants.clear()
 	nuke_caller = null
 	_point_views.clear()
+
+
+## Ends the kill hit-stop in real time (Engine.time_scale slows the game delta).
+func _process(_delta: float) -> void:
+	if _hit_stop_until_ms > 0 and Time.get_ticks_msec() >= _hit_stop_until_ms:
+		_hit_stop_until_ms = 0
+		Engine.time_scale = 1.0
+
+
+## Brief slow-motion punch on player kills, scaled by Settings.hit_stop (0..100).
+## Skipped in headless test runs so simulated frames keep their timings.
+func _trigger_hit_stop(base_ms: int) -> void:
+	if Settings.hit_stop <= 0 or DisplayServer.get_name() == "headless":
+		return
+	var ms := int(round(float(base_ms) * clampf(float(Settings.hit_stop) / 100.0, 0.0, 1.0)))
+	if ms <= 0:
+		return
+	Engine.time_scale = 0.35
+	_hit_stop_until_ms = Time.get_ticks_msec() + ms
 
 
 func is_live() -> bool:
@@ -233,18 +260,19 @@ func _physics_process(delta: float) -> void:
 
 func _detonate_nuke() -> void:
 	nuke_left = -1.0
-	effects.nuke_flash(Vector3.ZERO)
-	Sfx.play_at(&"explosion", Vector3.ZERO, 0.6, 8.0)
+	var at := nuke_caller.global_position if nuke_caller != null and is_instance_valid(nuke_caller) else Vector3.ZERO
+	effects.nuke_flash(at)
+	Sfx.play_at(&"explosion", at, 0.6, 8.0)
 	for other in combatants:
 		if other.alive and (nuke_caller == null or nuke_caller.is_enemy(other)):
 			other._last_hit_impulse = Vector3.UP * 18.0
-			other.take_damage(500.0, nuke_caller, false, "Tactical Nuke", Vector3.ZERO)
+			other.take_damage(500.0, nuke_caller, false, "Tactical Nuke", at)
 	_finish(nuke_caller)
 
 
 func _create_combatants() -> void:
 	player = PLAYER_SCENE.instantiate()
-	player.display_name = "You"
+	player.display_name = Game.selected_agent().callsign
 	player.perk = Game.perk
 	_register(player, 0 if Game.is_team_mode() else -1)
 	for i in Game.bot_count:
@@ -252,14 +280,15 @@ func _create_combatants() -> void:
 		bot.display_name = BOT_NAMES[i % BOT_NAMES.size()]
 		bot.perk = (randi() % Game.PERK_NAMES.size()) as Game.Perk
 		_register(bot, (i + 1) % 2 if Game.is_team_mode() else -1)
-		bot.set_body_color(UNIFORM_COLORS[bot.team] if bot.team >= 0 else Color.from_hsv(float(i) / 19.0, 0.42, 0.62))
+		bot.set_body_color(Color.WHITE)
 
 
 func _register(combatant: Combatant, team: int) -> void:
 	combatant.team = team
 	combatant.controller = self
-	actors.add_child(combatant)
+	# Connect before the node enters the tree, so no death can be missed.
 	combatant.died.connect(_on_died)
+	actors.add_child(combatant)
 	combatants.append(combatant)
 
 
@@ -341,8 +370,10 @@ func _on_died(victim: Combatant, killer: Combatant, headshot: bool, weapon_name:
 			helper.assists += 1
 			_award(helper, "ASSIST", ASSIST_POINTS)
 	if killer != null and killer != victim:
-		_credit_kill(killer, victim, headshot)
+		_credit_kill(killer, victim, headshot, weapon_name)
 		_last_killer_of[victim] = killer
+		if killer == player:
+			_trigger_hit_stop(80 if headshot else 60)
 	elif Game.mode == Game.Mode.GUN_GAME:
 		victim.gun_level = maxi(victim.gun_level - 1, 0)
 	kill_logged.emit(killer, victim, weapon_name, headshot)
@@ -350,14 +381,15 @@ func _on_died(victim: Combatant, killer: Combatant, headshot: bool, weapon_name:
 		_check_end()
 
 
-func _credit_kill(killer: Combatant, victim: Combatant, headshot: bool) -> void:
+func _credit_kill(killer: Combatant, victim: Combatant, headshot: bool, weapon_name: String = "") -> void:
 	killer.kills += 1
 	killer.streak += 1
 	_award(killer, "ENEMY DOWN", KILL_POINTS)
 	if headshot:
 		_award(killer, "HEADSHOT", HEADSHOT_POINTS)
-	if _last_killer_of.get(killer) == victim:
-		_last_killer_of.erase(killer)
+	# Payback: the same killer takes the same victim down twice.
+	if _last_killer_of.get(victim) == killer:
+		_last_killer_of.erase(victim)
 		_award(killer, "PAYBACK", PAYBACK_POINTS)
 	if killer.global_position.distance_to(victim.global_position) > 35.0:
 		_award(killer, "LONGSHOT", LONGSHOT_POINTS)
@@ -378,7 +410,7 @@ func _credit_kill(killer: Combatant, victim: Combatant, headshot: bool) -> void:
 	if Game.mode == Game.Mode.TEAM_DEATHMATCH and killer.team >= 0:
 		team_scores[killer.team] += 1
 	if Game.mode == Game.Mode.GUN_GAME:
-		killer.gun_level += 1
+		killer.gun_level = mini(killer.gun_level + 1, Game.GUN_GAME_LADDER.size() - 1)
 		if killer.gun_level < Game.GUN_GAME_LADDER.size() and killer.alive:
 			killer.set_loadout(_loadout_for(killer))
 
@@ -405,7 +437,7 @@ func _credit_kill(killer: Combatant, victim: Combatant, headshot: bool) -> void:
 		label = "TACTICAL NUKE READY"
 
 	if killer == player:
-		player_killed.emit(victim, headshot)
+		player_killed.emit(victim, headshot, weapon_name)
 		if granted != &"":
 			if pending_streaks.size() >= 3:
 				pending_streaks.pop_front()
@@ -526,7 +558,8 @@ func _finish(forced_winner: Combatant = null) -> void:
 			won = team_scores[0] > team_scores[1]
 			headline = "%s TEAM WINS" % TEAM_NAMES[0 if won else 1]
 	else:
-		var winner := standings()[0]
+		var order := standings()
+		var winner: Combatant = order[0] if not order.is_empty() else player
 		won = winner == player
 		headline = "YOU WIN" if won else "%s WINS" % winner.display_name.to_upper()
 	Game.xp += player.score + (500 if won else 100)

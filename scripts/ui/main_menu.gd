@@ -1,7 +1,7 @@
 extends Control
-## Tactical front end: Play, Loadout (with modular attachments & stats), Settings and Credits.
+## Tactical front end: Play, Inventory (three loadout presets), Agents and Settings.
 
-const NAV_TABS: Array[String] = ["PLAY", "LOADOUT", "SETTINGS"]
+const NAV_TABS: Array[String] = ["PLAY", "INVENTORY", "AGENTS", "SETTINGS"]
 
 var _nav_buttons: Array[Button] = []
 var _pages: Array[Control] = []
@@ -13,15 +13,31 @@ var _hardcore_chk: CheckButton
 var _map_option: OptionButton
 var _map_sub: Label
 var _maps_list: Array[Dictionary] = []
+var _fallback_dialog: FileDialog
+var _deploy_summary: Label
 
-# Loadout tab refs
+# Inventory tab refs
 var _editing_slot := 0  # 0 = Primary, 1 = Secondary
 var _slot_btns: Array[Button] = []
+var _preset_btns: Array[Button] = []
+var _preset_cards: Array[Label] = []
+var _primary_opt: OptionButton
+var _secondary_opt: OptionButton
+var _perk_opt: OptionButton
 var _attach_options: Dictionary[String, OptionButton] = {}
 var _perk_desc: Label
 var _stat_bars: Dictionary[String, ProgressBar] = {}
 var _stat_vals: Dictionary[String, Label] = {}
 var _loadout_title: Label
+var _spec_label: Label
+
+# Agents tab refs
+var _agent_card_styles: Array[StyleBoxFlat] = []
+var _agent_buttons: Array[Button] = []
+var _dossier_title: Label
+var _dossier_role: Label
+var _dossier_specialty: Label
+var _dossier_bio: Label
 
 var _settings_menu: SettingsMenu
 
@@ -29,6 +45,7 @@ var _settings_menu: SettingsMenu
 func _ready() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	Sfx.stop_all()
+	Game.ensure_loadouts()
 
 	var background := ColorRect.new()
 	background.color = UiTheme.PAPER
@@ -55,11 +72,12 @@ func _ready() -> void:
 	shell.add_child(stack)
 
 	var play_page := _build_play_page()
-	var loadout_page := _build_loadout_page()
+	var inventory_page := _build_inventory_page()
+	var agents_page := _build_agents_page()
 	_settings_menu = SettingsMenu.new()
 	_settings_menu.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 
-	_pages = [play_page, loadout_page, _settings_menu]
+	_pages = [play_page, inventory_page, agents_page, _settings_menu]
 	for page in _pages:
 		stack.add_child(page)
 		page.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
@@ -119,14 +137,22 @@ func _select_tab(index: int) -> void:
 		_pages[i].visible = (i == index)
 
 
+# --- Play page --------------------------------------------------------------------
+
 func _build_play_page() -> Control:
 	var root := VBoxContainer.new()
-	root.add_theme_constant_override("separation", 14)
+	root.add_theme_constant_override("separation", 12)
 
+	# The two cards scroll when the screen is short; DEPLOY stays pinned at the bottom.
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	root.add_child(scroll)
 	var cols := HBoxContainer.new()
+	cols.size_flags_horizontal = SIZE_EXPAND_FILL
 	cols.size_flags_vertical = SIZE_EXPAND_FILL
 	cols.add_theme_constant_override("separation", 18)
-	root.add_child(cols)
+	scroll.add_child(cols)
 
 	# Left card: Match setup
 	var match_card := UiTheme.panel_box(UiTheme.BAND, UiTheme.HAIR, 6, 18)
@@ -161,16 +187,25 @@ func _build_play_page() -> Control:
 		Settings.save_settings())
 	hc_row.add_child(_hardcore_chk)
 
-	# Right card: Arena & Killstreak Intel
+	# Right card: deployment summary, map select and killstreak intel
 	var intel_card := UiTheme.panel_box(UiTheme.BAND, UiTheme.HAIR, 6, 18)
 	intel_card.size_flags_horizontal = SIZE_EXPAND_FILL
 	cols.add_child(intel_card)
 	var right := VBoxContainer.new()
-	right.add_theme_constant_override("separation", 12)
+	right.add_theme_constant_override("separation", 10)
 	intel_card.add_child(right)
 
-	right.add_child(UiTheme.label("MAP & CS:SOURCE (.BSP) SELECT", 18, UiTheme.BLUE))
-	var map_box := UiTheme.panel_box(UiTheme.CARD, UiTheme.HAIR, 5, 12)
+	right.add_child(UiTheme.label("DEPLOYMENT", 18, UiTheme.BLUE))
+	var deploy_box := UiTheme.panel_box(UiTheme.CARD, UiTheme.HAIR, 5, 10)
+	right.add_child(deploy_box)
+	_deploy_summary = UiTheme.label("", 14, UiTheme.INK2)
+	_deploy_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	deploy_box.add_child(_deploy_summary)
+	_refresh_deploy_summary()
+
+	var map_title := UiTheme.label("MAP & CS:SOURCE (.BSP) SELECT", 16, UiTheme.BLUE)
+	right.add_child(map_title)
+	var map_box := UiTheme.panel_box(UiTheme.CARD, UiTheme.HAIR, 5, 10)
 	right.add_child(map_box)
 	var map_v := VBoxContainer.new()
 	map_v.add_theme_constant_override("separation", 6)
@@ -183,9 +218,18 @@ func _build_play_page() -> Control:
 	_map_option.add_theme_font_size_override("font_size", 15)
 	_map_option.item_selected.connect(_on_map_selected)
 	map_row.add_child(_map_option)
-	var refresh_btn := UiTheme.button("SCAN .BSP", 13, false, UiTheme.BLUE)
+	var action_row := HBoxContainer.new()
+	action_row.add_theme_constant_override("separation", 8)
+	map_v.add_child(action_row)
+	var add_btn := UiTheme.button("ADD .BSP FROM STORAGE", 14, true, UiTheme.EMERALD)
+	add_btn.size_flags_horizontal = SIZE_EXPAND_FILL
+	add_btn.custom_minimum_size.y = 40
+	add_btn.pressed.connect(_on_add_bsp_pressed)
+	action_row.add_child(add_btn)
+	var refresh_btn := UiTheme.button("RESCAN", 13, false, UiTheme.BLUE)
+	refresh_btn.custom_minimum_size = Vector2(96, 40)
 	refresh_btn.pressed.connect(_populate_maps)
-	map_row.add_child(refresh_btn)
+	action_row.add_child(refresh_btn)
 	_map_sub = UiTheme.label("", 12, UiTheme.MUTED)
 	_map_sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	map_v.add_child(_map_sub)
@@ -199,11 +243,11 @@ func _build_play_page() -> Control:
 		"8 Kills: Precision Airstrike\n" +
 		"10 Kills: Super Soldier (150 HP + Armor)\n" +
 		"25 Kills: Tactical Nuke (Instant Victory)",
-		14, UiTheme.INK2
+		13, UiTheme.INK2
 	)
 	right.add_child(streaks_txt)
 
-	var controls_hint := UiTheme.label("Controls: WASD Move · Shift Sprint · C Crouch/Slide · R Reload · Q/1/2 Swap · E Pickup · F Streak · G Frag · V Knife", 13, UiTheme.MUTED)
+	var controls_hint := UiTheme.label("Controls: WASD Move · Shift Sprint · C Crouch/Slide · R Reload · Q/1/2 Swap · E Pickup · F Streak · Hold G Grenade Arc · V Knife · I Inspect", 12, UiTheme.MUTED)
 	controls_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	right.add_child(controls_hint)
 
@@ -216,49 +260,93 @@ func _build_play_page() -> Control:
 	return root
 
 
-func _build_loadout_page() -> Control:
-	var cols := HBoxContainer.new()
-	cols.add_theme_constant_override("separation", 18)
+func _refresh_deploy_summary() -> void:
+	if _deploy_summary == null:
+		return
+	var agent := Game.selected_agent()
+	var kit := clampi(Game.active_loadout, 0, Game.LOADOUT_NAMES.size() - 1)
+	_deploy_summary.text = "OPERATOR    %s  ·  %s\nSPAWN KIT   %s  ·  %s + %s  ·  %s" % [
+		agent.callsign.to_upper(), agent.role, Game.LOADOUT_NAMES[kit],
+		Game.weapon(Game.primary).display_name, Game.weapon(Game.secondary).display_name,
+		Game.PERK_NAMES[int(Game.perk)],
+	]
+	_deploy_summary.add_theme_color_override("font_color", agent.color)
 
-	# Left: Weapon & Perk selection
+
+# --- Inventory page ---------------------------------------------------------------
+
+func _build_inventory_page() -> Control:
+	var root := VBoxContainer.new()
+	root.add_theme_constant_override("separation", 10)
+
+	# Spawn kit selector: one of three persistent inventory presets.
+	var preset_row := HBoxContainer.new()
+	preset_row.add_theme_constant_override("separation", 8)
+	root.add_child(preset_row)
+	var kit_lbl := UiTheme.label("SPAWN KIT", 15, UiTheme.EMERALD)
+	kit_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	kit_lbl.custom_minimum_size.x = 110
+	preset_row.add_child(kit_lbl)
+	for i in Game.LOADOUT_COUNT:
+		var pbtn := UiTheme.button(Game.LOADOUT_NAMES[i], 15, i == Game.active_loadout, UiTheme.EMERALD)
+		pbtn.size_flags_horizontal = SIZE_EXPAND_FILL
+		pbtn.custom_minimum_size.y = 42
+		pbtn.pressed.connect(_on_loadout_preset.bind(i))
+		preset_row.add_child(pbtn)
+		_preset_btns.append(pbtn)
+
+	var cols := HBoxContainer.new()
+	cols.size_flags_vertical = SIZE_EXPAND_FILL
+	cols.add_theme_constant_override("separation", 18)
+	root.add_child(cols)
+
+	# Left card: kit contents + summary of all three kits.
 	var left_card := UiTheme.panel_box(UiTheme.BAND, UiTheme.HAIR, 6, 16)
 	left_card.size_flags_horizontal = SIZE_EXPAND_FILL
 	cols.add_child(left_card)
 	var left := VBoxContainer.new()
-	left.add_theme_constant_override("separation", 10)
+	left.add_theme_constant_override("separation", 8)
 	left_card.add_child(left)
 
-	left.add_child(UiTheme.label("WEAPONS & PERKS", 18, UiTheme.EMERALD))
-	_weapon_option(left, "Primary", WeaponData.Slot.PRIMARY)
-	_weapon_option(left, "Secondary", WeaponData.Slot.SECONDARY)
-	_option(left, "Combat Perk", Game.PERK_NAMES, Game.perk, func(i: int) -> void:
+	left.add_child(UiTheme.label("KIT CONTENTS", 17, UiTheme.EMERALD))
+	_primary_opt = _weapon_option(left, "Primary", WeaponData.Slot.PRIMARY)
+	_secondary_opt = _weapon_option(left, "Secondary", WeaponData.Slot.SECONDARY)
+	_perk_opt = _option(left, "Combat Perk", Game.PERK_NAMES, int(Game.perk), func(i: int) -> void:
 		Game.perk = i as Game.Perk
-		_perk_desc.text = Game.PERK_DESCS[i])
-	_perk_desc = UiTheme.label(Game.PERK_DESCS[Game.perk], 13, UiTheme.MUTED)
+		Game.sync_active_loadout()
+		_refresh_inventory_ui())
+	_perk_desc = UiTheme.label("", 13, UiTheme.MUTED)
 	_perk_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	left.add_child(_perk_desc)
 
-	var slot_row := HBoxContainer.new()
-	slot_row.add_theme_constant_override("separation", 8)
-	left.add_child(slot_row)
-	for s in ["CUSTOMIZE PRIMARY", "CUSTOMIZE SECONDARY"]:
-		var idx := _slot_btns.size()
-		var sbtn := UiTheme.button(s, 14, idx == 0, UiTheme.BLUE)
-		sbtn.size_flags_horizontal = SIZE_EXPAND_FILL
-		sbtn.pressed.connect(_select_custom_slot.bind(idx))
-		slot_row.add_child(sbtn)
-		_slot_btns.append(sbtn)
+	left.add_child(UiTheme.label("ALL KITS", 15, UiTheme.BLUE))
+	for i in Game.LOADOUT_COUNT:
+		var card := UiTheme.label("", 13, UiTheme.MUTED)
+		card.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		left.add_child(card)
+		_preset_cards.append(card)
 
-	# Right: Attachments + Live Stat Bars
+	# Right card: attachments + live stat bars.
 	var right_card := UiTheme.panel_box(UiTheme.BAND, UiTheme.HAIR, 6, 16)
 	right_card.size_flags_horizontal = SIZE_EXPAND_FILL
 	cols.add_child(right_card)
 	var right := VBoxContainer.new()
-	right.add_theme_constant_override("separation", 8)
+	right.add_theme_constant_override("separation", 6)
 	right_card.add_child(right)
 
 	_loadout_title = UiTheme.label("", 17, UiTheme.BLUE)
 	right.add_child(_loadout_title)
+
+	var slot_row := HBoxContainer.new()
+	slot_row.add_theme_constant_override("separation", 8)
+	right.add_child(slot_row)
+	for s in ["CUSTOMIZE PRIMARY", "CUSTOMIZE SECONDARY"]:
+		var idx := _slot_btns.size()
+		var sbtn := UiTheme.button(s, 13, idx == 0, UiTheme.BLUE)
+		sbtn.size_flags_horizontal = SIZE_EXPAND_FILL
+		sbtn.pressed.connect(_select_custom_slot.bind(idx))
+		slot_row.add_child(sbtn)
+		_slot_btns.append(sbtn)
 
 	_attach_selector(right, "Optic", "optic", AttachmentData.Slot.OPTIC)
 	_attach_selector(right, "Barrel", "barrel", AttachmentData.Slot.BARREL)
@@ -268,21 +356,29 @@ func _build_loadout_page() -> Control:
 	right.add_child(UiTheme.label("EFFECTIVE STATS", 15, UiTheme.INK))
 	for stat_key: String in ["Damage", "Fire Rate", "Accuracy", "Control", "Range"]:
 		_build_stat_row(right, stat_key)
+	_spec_label = UiTheme.label("", 12, UiTheme.MUTED)
+	right.add_child(_spec_label)
 
-	_refresh_loadout_ui()
-	return cols
+	_refresh_inventory_ui()
+	return root
+
+
+func _on_loadout_preset(index: int) -> void:
+	Sfx.play(&"ui_click", 1.0, -5.0, &"UI")
+	Game.apply_loadout(index)
+	_refresh_inventory_ui()
 
 
 func _select_custom_slot(slot_idx: int) -> void:
 	_editing_slot = slot_idx
 	for i in _slot_btns.size():
 		UiTheme.apply_button_style(_slot_btns[i], UiTheme.BLUE, i == slot_idx)
-	_refresh_loadout_ui()
+	_refresh_inventory_ui()
 
 
 func _attach_selector(parent: Control, title: String, map_key: String, slot: AttachmentData.Slot) -> void:
 	var row := HBoxContainer.new()
-	row.custom_minimum_size.y = 38
+	row.custom_minimum_size.y = 36
 	parent.add_child(row)
 	var lbl := UiTheme.label(title, 15, UiTheme.INK2)
 	lbl.custom_minimum_size.x = 110
@@ -296,7 +392,8 @@ func _attach_selector(parent: Control, title: String, map_key: String, slot: Att
 	opt.item_selected.connect(func(idx: int) -> void:
 		var target_map := Game.primary_attachments if _editing_slot == 0 else Game.secondary_attachments
 		target_map[map_key] = list[idx].id
-		_refresh_loadout_ui())
+		Game.sync_active_loadout()
+		_refresh_inventory_ui())
 	row.add_child(opt)
 	_attach_options[map_key] = opt
 
@@ -329,13 +426,47 @@ func _build_stat_row(parent: Control, stat_name: String) -> void:
 	_stat_vals[stat_name] = val
 
 
-func _refresh_loadout_ui() -> void:
+func _select_weapon_option(opt: OptionButton, slot: WeaponData.Slot, id: StringName) -> void:
+	var list := Game.weapons_in_slot(slot)
+	for i in list.size():
+		if list[i].id == id:
+			opt.select(i)
+			return
+
+
+func _refresh_inventory_ui() -> void:
+	if _loadout_title == null:
+		return
+	var kit := clampi(Game.active_loadout, 0, Game.LOADOUT_NAMES.size() - 1)
 	var weapon_id := Game.primary if _editing_slot == 0 else Game.secondary
 	var attach_map := Game.primary_attachments if _editing_slot == 0 else Game.secondary_attachments
 	var data := Game.weapon(weapon_id)
 	var state := WeaponState.new(data, attach_map, Game.perk == Game.Perk.EXTENDED_MAG)
-	if _loadout_title != null:
-		_loadout_title.text = "%s — %s" % ["PRIMARY" if _editing_slot == 0 else "SECONDARY", data.display_name.to_upper()]
+	_loadout_title.text = "KIT %s  ·  %s  ·  %s" % [Game.LOADOUT_NAMES[kit],
+		"PRIMARY" if _editing_slot == 0 else "SECONDARY", data.display_name.to_upper()]
+
+	for i in _preset_btns.size():
+		UiTheme.apply_button_style(_preset_btns[i], UiTheme.EMERALD, i == kit)
+	if _primary_opt != null:
+		_select_weapon_option(_primary_opt, WeaponData.Slot.PRIMARY, Game.primary)
+	if _secondary_opt != null:
+		_select_weapon_option(_secondary_opt, WeaponData.Slot.SECONDARY, Game.secondary)
+	if _perk_opt != null:
+		_perk_opt.select(clampi(int(Game.perk), 0, Game.PERK_NAMES.size() - 1))
+	if _perk_desc != null:
+		_perk_desc.text = Game.PERK_DESCS[int(Game.perk)]
+
+	# Summary of every inventory kit, active one highlighted.
+	for i in _preset_cards.size():
+		if i >= Game.loadouts.size():
+			continue
+		var preset: Dictionary = Game.loadouts[i]
+		var p_primary := Game.weapon(preset["primary"] as StringName).display_name
+		var p_secondary := Game.weapon(preset["secondary"] as StringName).display_name
+		var p_perk := Game.PERK_NAMES[clampi(int(preset["perk"]), 0, Game.PERK_NAMES.size() - 1)]
+		var suffix := "   [SPAWN]" if i == kit else ""
+		_preset_cards[i].text = "%s  ·  %s + %s  ·  %s%s" % [Game.LOADOUT_NAMES[i], p_primary, p_secondary, p_perk, suffix]
+		_preset_cards[i].add_theme_color_override("font_color", UiTheme.EMERALD if i == kit else UiTheme.MUTED)
 
 	var slots := {
 		"optic": AttachmentData.Slot.OPTIC,
@@ -361,6 +492,10 @@ func _refresh_loadout_ui() -> void:
 	var ctrl := clampf(100.0 - state.effective_recoil() * 24.0, 12.0, 100.0)
 	_set_stat("Control", ctrl, "%d%%" % int(round(ctrl)))
 	_set_stat("Range", clampf(state.effective_range(), 0.0, 200.0) / 200.0 * 100.0, "%dm" % int(round(state.effective_range())))
+	_spec_label.text = "DMG %d  ·  RPM %d  ·  MAG %d  ·  RELOAD %.1fs  ·  PELLETS %d" % [
+		int(round(dmg_total)), int(data.rounds_per_minute), state.max_magazine(), data.reload_time, data.pellets]
+
+	_refresh_deploy_summary()
 
 
 func _set_stat(key: String, pct: float, txt: String) -> void:
@@ -368,6 +503,124 @@ func _set_stat(key: String, pct: float, txt: String) -> void:
 		_stat_bars[key].value = pct
 		_stat_vals[key].text = txt
 
+
+# --- Agents page ------------------------------------------------------------------
+
+func _build_agents_page() -> Control:
+	var cols := HBoxContainer.new()
+	cols.add_theme_constant_override("separation", 18)
+
+	var grid_card := UiTheme.panel_box(UiTheme.BAND, UiTheme.HAIR, 6, 16)
+	grid_card.size_flags_horizontal = SIZE_EXPAND_FILL
+	cols.add_child(grid_card)
+	var grid_col := VBoxContainer.new()
+	grid_col.add_theme_constant_override("separation", 10)
+	grid_card.add_child(grid_col)
+	grid_col.add_child(UiTheme.label("SELECT AGENT", 18, UiTheme.EMERALD))
+	var sub := UiTheme.label("Your operator sets your callsign, accent colour and killfeed identity.", 12, UiTheme.MUTED)
+	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	grid_col.add_child(sub)
+	var grid := GridContainer.new()
+	grid.columns = 3
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 10)
+	grid.size_flags_vertical = SIZE_EXPAND_FILL
+	grid.size_flags_horizontal = SIZE_EXPAND_FILL
+	grid_col.add_child(grid)
+	for agent in Game.AGENTS:
+		grid.add_child(_build_agent_card(agent))
+
+	var dossier_card := UiTheme.panel_box(UiTheme.BAND, UiTheme.HAIR, 6, 16)
+	dossier_card.custom_minimum_size.x = 310
+	cols.add_child(dossier_card)
+	var dossier := VBoxContainer.new()
+	dossier.add_theme_constant_override("separation", 8)
+	dossier_card.add_child(dossier)
+	dossier.add_child(UiTheme.label("DOSSIER", 18, UiTheme.BLUE))
+	_dossier_title = UiTheme.label("", 30, UiTheme.INK)
+	dossier.add_child(_dossier_title)
+	_dossier_role = UiTheme.label("", 14, UiTheme.EMERALD)
+	dossier.add_child(_dossier_role)
+	_dossier_specialty = UiTheme.label("", 14, UiTheme.AMBER)
+	dossier.add_child(_dossier_specialty)
+	_dossier_bio = UiTheme.label("", 14, UiTheme.INK2)
+	_dossier_bio.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	dossier.add_child(_dossier_bio)
+	var dossier_note := UiTheme.label("Identity is cosmetic: no stat changes. The selected operator is saved with your profile when you deploy.", 12, UiTheme.MUTED)
+	dossier_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	dossier.add_child(dossier_note)
+
+	_refresh_agent_ui()
+	return cols
+
+
+func _build_agent_card(agent: AgentData) -> PanelContainer:
+	var panel := PanelContainer.new()
+	panel.size_flags_horizontal = SIZE_EXPAND_FILL
+	panel.size_flags_vertical = SIZE_EXPAND_FILL
+	var style := StyleBoxFlat.new()
+	style.bg_color = UiTheme.CARD
+	style.border_color = UiTheme.HAIR
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(6)
+	style.set_content_margin_all(10)
+	panel.add_theme_stylebox_override("panel", style)
+	_agent_card_styles.append(style)
+
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 4)
+	panel.add_child(col)
+	var strip := ColorRect.new()
+	strip.color = agent.color
+	strip.custom_minimum_size = Vector2(0, 4)
+	col.add_child(strip)
+	col.add_child(UiTheme.label(agent.callsign.to_upper(), 20, UiTheme.INK))
+	col.add_child(UiTheme.label(agent.role, 12, agent.color))
+	var spec := UiTheme.label(agent.specialty, 12, UiTheme.INK2)
+	spec.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	col.add_child(spec)
+	var filler := Control.new()
+	filler.size_flags_vertical = SIZE_EXPAND_FILL
+	col.add_child(filler)
+	var btn := UiTheme.button("SELECT", 13, false, agent.color)
+	btn.pressed.connect(_on_agent_selected.bind(agent.id))
+	col.add_child(btn)
+	_agent_buttons.append(btn)
+	return panel
+
+
+func _on_agent_selected(id: StringName) -> void:
+	Sfx.play(&"ui_click", 1.05, -5.0, &"UI")
+	Game.set_agent(id)
+	_refresh_agent_ui()
+	_refresh_deploy_summary()
+
+
+func _refresh_agent_ui() -> void:
+	if _dossier_title == null:
+		return
+	var selected := Game.selected_agent()
+	for i in Game.AGENTS.size():
+		var a := Game.AGENTS[i]
+		var active := a.id == selected.id
+		var style := _agent_card_styles[i]
+		style.border_color = a.color if active else UiTheme.HAIR
+		style.set_border_width_all(2 if active else 1)
+		if active:
+			style.bg_color = Color(0.09 + a.color.r * 0.10, 0.11 + a.color.g * 0.10, 0.14 + a.color.b * 0.10, 0.96)
+		else:
+			style.bg_color = UiTheme.CARD
+		_agent_buttons[i].text = "ACTIVE" if active else "SELECT"
+		UiTheme.apply_button_style(_agent_buttons[i], a.color, active)
+	_dossier_title.text = selected.callsign.to_upper()
+	_dossier_title.add_theme_color_override("font_color", selected.color)
+	_dossier_role.text = selected.role
+	_dossier_role.add_theme_color_override("font_color", selected.color)
+	_dossier_specialty.text = selected.specialty.to_upper()
+	_dossier_bio.text = selected.bio
+
+
+# --- Shared -----------------------------------------------------------------------
 
 func _show_credits() -> void:
 	var dialog := AcceptDialog.new()
@@ -405,31 +658,108 @@ func _on_map_selected(index: int) -> void:
 	var item := _maps_list[index]
 	Game.map_id = item.id as String
 	if (item.kind as String) == "builtin":
-		_map_sub.text = "BUILT-IN ARENA · 60x60m symmetric shipping depot. Drop CS:Source .bsp files in user://maps/ or /sdcard/Download/strike_maps/."
+		_set_map_status("BUILT-IN ARENA · 60x60m symmetric shipping depot. Use ADD .BSP FROM STORAGE to import a CS:Source map from your device.", UiTheme.MUTED)
 	else:
-		_map_sub.text = "CS:SOURCE VBSP · %s (world geometry, displacements, PAK VTF textures & CT/T spawns)." % (item.path as String)
+		_set_map_status("CS:SOURCE VBSP · %s (stored in user://maps, loads with its displacements, textures and CT/T spawns)." % (item.path as String), UiTheme.MUTED)
+
+
+func _set_map_status(text: String, color: Color) -> void:
+	if _map_sub == null:
+		return
+	_map_sub.text = text
+	_map_sub.add_theme_color_override("font_color", color)
+
+
+## Adds a map from anywhere on the device: native picker on desktop/Android SAF,
+## embedded FileDialog fallback where no native dialog exists.
+func _on_add_bsp_pressed() -> void:
+	Sfx.play(&"ui_click", 1.0, -5.0, &"UI")
+	if DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
+		_show_native_bsp_picker()
+	else:
+		_show_fallback_bsp_picker()
+
+
+func _show_native_bsp_picker() -> void:
+	var filters := PackedStringArray(["*.bsp,*.BSP;BSP Map Files"])
+	if OS.has_feature("android"):
+		# SAF hides files whose MIME type is not listed; .bsp is often unknown,
+		# so show all files and validate the VBSP header after the pick.
+		filters = PackedStringArray(["*.bsp,*.BSP;BSP Map Files;*/*"])
+	var start_dir := OS.get_system_dir(OS.SYSTEM_DIR_DOWNLOADS)
+	if start_dir == "":
+		start_dir = OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS)
+	var error := DisplayServer.file_dialog_show("Select a .bsp map", start_dir, "", false,
+		DisplayServer.FILE_DIALOG_MODE_OPEN_FILE, filters, _on_bsp_picked)
+	if error != OK:
+		_show_fallback_bsp_picker()
+
+
+func _show_fallback_bsp_picker() -> void:
+	if _fallback_dialog != null and is_instance_valid(_fallback_dialog):
+		_fallback_dialog.queue_free()
+	var dialog := FileDialog.new()
+	dialog.title = "Select a .bsp map"
+	dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	dialog.access = FileDialog.ACCESS_FILESYSTEM
+	dialog.use_native_dialog = false
+	dialog.filters = PackedStringArray(["*.bsp;BSP Map Files"])
+	var start_dir := OS.get_system_dir(OS.SYSTEM_DIR_DOWNLOADS)
+	if start_dir != "" and DirAccess.dir_exists_absolute(start_dir):
+		dialog.current_dir = start_dir
+	dialog.size = Vector2i(900, 560)
+	dialog.file_selected.connect(func(path: String) -> void:
+		_on_bsp_picked(true, PackedStringArray([path]), 0))
+	add_child(dialog)
+	dialog.popup_centered_ratio(0.75)
+	dialog.visibility_changed.connect(func() -> void:
+		if not dialog.visible:
+			dialog.queue_free())
+	_fallback_dialog = dialog
+
+
+## Native picker callback: status, selected paths (file path or Android content URI), filter index.
+func _on_bsp_picked(status: bool, paths: PackedStringArray, _filter_index: int) -> void:
+	if not status or paths.is_empty():
+		_set_map_status("Map selection cancelled.", UiTheme.MUTED)
+		return
+	var result: Dictionary = Game.import_bsp(paths[0])
+	if not (result.get("ok", false) as bool):
+		Sfx.play(&"dry", 0.9, -8.0, &"UI")
+		_set_map_status("ADD FAILED: %s" % str(result.get("error", "Unknown error")), UiTheme.RED)
+		return
+	Game.map_id = str(result.get("id", ""))
+	_populate_maps()
+	Sfx.play(&"ui_click", 1.1, -4.0, &"UI")
+	if result.get("already", false) as bool:
+		_set_map_status("ALREADY IN MAP LIBRARY  ·  %s  ·  SELECTED" % str(result.get("name", "")), UiTheme.EMERALD)
+	else:
+		_set_map_status("ADDED  ·  %s  ·  SELECTED FOR DEPLOY" % str(result.get("name", "")), UiTheme.EMERALD)
 
 
 func _on_play_pressed() -> void:
 	Sfx.play(&"ui_click", 1.1, -4.0, &"UI")
+	Game.sync_active_loadout()
 	Game.save_profile()
 	get_tree().change_scene_to_file(Game.MATCH_SCENE)
 
 
-func _weapon_option(parent: Control, text: String, slot: WeaponData.Slot) -> void:
+func _weapon_option(parent: Control, text: String, slot: WeaponData.Slot) -> OptionButton:
 	var list := Game.weapons_in_slot(slot)
 	var names: Array[String] = []
 	var selected := 0
+	var current := Game.primary if slot == WeaponData.Slot.PRIMARY else Game.secondary
 	for i in list.size():
 		names.append(list[i].display_name)
-		if list[i].id == (Game.primary if slot == WeaponData.Slot.PRIMARY else Game.secondary):
+		if list[i].id == current:
 			selected = i
-	_option(parent, text, names, selected, func(i: int) -> void:
+	return _option(parent, text, names, selected, func(i: int) -> void:
 		if slot == WeaponData.Slot.PRIMARY:
 			Game.primary = list[i].id
 		else:
 			Game.secondary = list[i].id
-		_refresh_loadout_ui())
+		Game.sync_active_loadout()
+		_refresh_inventory_ui())
 
 
 func _row(parent: Control, text: String) -> HBoxContainer:
@@ -438,21 +768,22 @@ func _row(parent: Control, text: String) -> HBoxContainer:
 	parent.add_child(row)
 	var lbl := UiTheme.label(text, 15, UiTheme.INK2)
 	lbl.custom_minimum_size.x = 175
-	lbl.size_flags_vertical = SIZE_SHRINK_CENTER
+	lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(lbl)
 	return row
 
 
-func _option(parent: Control, text: String, items: Array[String], selected: int, changed: Callable) -> void:
+func _option(parent: Control, text: String, items: Array[String], selected: int, changed: Callable) -> OptionButton:
 	var button := OptionButton.new()
 	button.size_flags_horizontal = SIZE_EXPAND_FILL
 	button.add_theme_font_size_override("font_size", 16)
 	button.get_popup().add_theme_font_size_override("font_size", 18)
 	for item in items:
 		button.add_item(item)
-	button.select(clampi(selected, 0, items.size() - 1))
+	button.select(clampi(selected, 0, maxi(items.size() - 1, 0)))
 	button.item_selected.connect(changed)
 	_row(parent, text).add_child(button)
+	return button
 
 
 func _slider(parent: Control, text: String, low: float, high: float, step: float, value: float, changed: Callable) -> void:

@@ -27,10 +27,44 @@ var _light: OmniLight3D
 var _flash_left := 0.0
 var _laser_beam: MeshInstance3D
 var _laser_dot: MeshInstance3D
+## Laser raycast throttle (about 12 Hz instead of every frame per gun).
+var _laser_tick := 0.1
 var _laser_color := Color(0, 0, 0, 0)
 var _fp_materials: Array[BaseMaterial3D] = []
 
 static var _flash_material: StandardMaterial3D
+## Shared immutable attachment materials: one resource set for every gun instance.
+static var _shared_materials: Dictionary[String, StandardMaterial3D] = {}
+## Tinted copies of gun surface materials cached per source material + tint colour.
+static var _tinted_materials: Dictionary[String, BaseMaterial3D] = {}
+
+
+static func _shared_material(key: String, color: Color, metallic: float = 0.0, roughness: float = 0.5, unshaded: bool = false) -> StandardMaterial3D:
+	if _shared_materials.has(key):
+		return _shared_materials[key]
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = color
+	if unshaded:
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	else:
+		mat.metallic = metallic
+		mat.roughness = roughness
+	if color.a < 0.999:
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_shared_materials[key] = mat
+	return mat
+
+
+static func _shared_additive_material(key: String, color: Color, alpha: float) -> StandardMaterial3D:
+	if _shared_materials.has(key):
+		return _shared_materials[key]
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mat.albedo_color = Color(color.r, color.g, color.b, alpha)
+	_shared_materials[key] = mat
+	return mat
 
 
 static func build(weapon: WeaponData, attach_ids: Dictionary = {}) -> WeaponModel:
@@ -104,6 +138,7 @@ func _apply_attachments() -> void:
 
 
 func _apply_camo_tint(tint: Color) -> void:
+	var tint_key := tint.to_html()
 	for mesh: MeshInstance3D in _model.find_children("*", "MeshInstance3D", true, false):
 		if mesh.mesh == null:
 			continue
@@ -111,16 +146,17 @@ func _apply_camo_tint(tint: Color) -> void:
 			var source := mesh.get_active_material(surface) as BaseMaterial3D
 			if source == null:
 				continue
-			var mat := source.duplicate() as BaseMaterial3D
-			mat.albedo_color = mat.albedo_color * tint
+			var key := "%d_%s" % [source.get_instance_id(), tint_key]
+			var mat: BaseMaterial3D = _tinted_materials.get(key)
+			if mat == null:
+				mat = source.duplicate() as BaseMaterial3D
+				mat.albedo_color = mat.albedo_color * tint
+				_tinted_materials[key] = mat
 			mesh.set_surface_override_material(surface, mat)
 
 
 func _build_optic_mesh(optic: AttachmentData) -> void:
-	var dark := StandardMaterial3D.new()
-	dark.albedo_color = Color(0.11, 0.12, 0.14)
-	dark.metallic = 0.65
-	dark.roughness = 0.35
+	var dark := _shared_material("optic_dark", Color(0.11, 0.12, 0.14), 0.65, 0.35)
 
 	var depth := 0.044 if optic.id == &"acog" else 0.028
 	var cy := (sight_point.y + optic.optic_height) - optic_socket.position.y
@@ -176,10 +212,7 @@ func _build_optic_mesh(optic: AttachmentData) -> void:
 	top_mesh.position = Vector3(0, win_top + 0.0012, 0)
 	optic_socket.add_child(top_mesh)
 
-	var lens_mat := StandardMaterial3D.new()
-	lens_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	lens_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	lens_mat.albedo_color = Color(0.25, 0.65, 0.85, 0.11)
+	var lens_mat := _shared_material("optic_lens", Color(0.25, 0.65, 0.85, 0.11), 0.0, 0.5, true)
 	var lens_quad := QuadMesh.new()
 	lens_quad.size = Vector2(half_w * 1.8, win_h * 0.88)
 	lens_quad.material = lens_mat
@@ -188,9 +221,9 @@ func _build_optic_mesh(optic: AttachmentData) -> void:
 	lens.position = Vector3(0, cy, -depth * 0.18)
 	optic_socket.add_child(lens)
 
-	var dot_mat := StandardMaterial3D.new()
-	dot_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	dot_mat.albedo_color = Color(0.18, 1.0, 0.55) if optic.id == &"coyote" else Color(1.0, 0.25, 0.22)
+	var dot_green := optic.id == &"coyote"
+	var dot_mat := _shared_material("optic_dot_green" if dot_green else "optic_dot_red",
+		Color(0.18, 1.0, 0.55) if dot_green else Color(1.0, 0.25, 0.22), 0.0, 0.5, true)
 	var dot_mesh := QuadMesh.new()
 	dot_mesh.size = Vector2(0.0024, 0.0024)
 	dot_mesh.material = dot_mat
@@ -201,9 +234,7 @@ func _build_optic_mesh(optic: AttachmentData) -> void:
 
 
 func _build_iron_pip() -> void:
-	var pip_mat := StandardMaterial3D.new()
-	pip_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	pip_mat.albedo_color = Color(0.22, 1.0, 0.55)
+	var pip_mat := _shared_material("iron_pip", Color(0.22, 1.0, 0.55), 0.0, 0.5, true)
 	var pip_mesh := BoxMesh.new()
 	pip_mesh.size = Vector3(0.0018, 0.0022, 0.0025)
 	pip_mesh.material = pip_mat
@@ -216,10 +247,7 @@ func _build_iron_pip() -> void:
 
 
 func _build_barrel_mesh(barrel: AttachmentData) -> float:
-	var metal := StandardMaterial3D.new()
-	metal.albedo_color = Color(0.1, 0.11, 0.13)
-	metal.metallic = 0.75
-	metal.roughness = 0.35
+	var metal := _shared_material("barrel_metal", Color(0.1, 0.11, 0.13), 0.75, 0.35)
 	var length := 0.16 if barrel.id == &"suppressor" else 0.045
 	var radius := 0.017 if barrel.id == &"suppressor" else 0.013
 	var cyl := CylinderMesh.new()
@@ -237,10 +265,7 @@ func _build_barrel_mesh(barrel: AttachmentData) -> float:
 
 
 func _build_laser_module(color: Color) -> void:
-	var housing := StandardMaterial3D.new()
-	housing.albedo_color = Color(0.12, 0.13, 0.15)
-	housing.metallic = 0.5
-	housing.roughness = 0.45
+	var housing := _shared_material("laser_housing", Color(0.12, 0.13, 0.15), 0.5, 0.45)
 	var box := BoxMesh.new()
 	box.size = Vector3(0.018, 0.018, 0.048)
 	box.material = housing
@@ -248,11 +273,7 @@ func _build_laser_module(color: Color) -> void:
 	body.mesh = box
 	rail_socket.add_child(body)
 
-	var beam_mat := StandardMaterial3D.new()
-	beam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	beam_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	beam_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	beam_mat.albedo_color = Color(color.r, color.g, color.b, 0.32)
+	var beam_mat := _shared_additive_material("laser_beam_%s" % color.to_html(), color, 0.32)
 
 	var beam_cyl := CylinderMesh.new()
 	beam_cyl.top_radius = 0.0014
@@ -265,11 +286,7 @@ func _build_laser_module(color: Color) -> void:
 	_laser_beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	rail_socket.add_child(_laser_beam)
 
-	var dot_mat := StandardMaterial3D.new()
-	dot_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	dot_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	dot_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	dot_mat.albedo_color = Color(color.r, color.g, color.b, 0.95)
+	var dot_mat := _shared_additive_material("laser_dot_%s" % color.to_html(), color, 0.95)
 	var sphere := SphereMesh.new()
 	sphere.radius = 0.018
 	sphere.height = 0.036
@@ -335,14 +352,17 @@ func _process(delta: float) -> void:
 			_flash.visible = false
 			_light.visible = false
 	if _laser_beam != null and is_inside_tree():
-		_update_laser()
+		if not is_visible_in_tree():
+			_laser_beam.visible = false
+			_laser_dot.visible = false
+		else:
+			_laser_tick += delta
+			if _laser_tick >= 0.08:
+				_laser_tick = 0.0
+				_update_laser()
 
 
 func _update_laser() -> void:
-	if not is_visible_in_tree():
-		_laser_beam.visible = false
-		_laser_dot.visible = false
-		return
 	var world := get_world_3d()
 	if world == null:
 		return

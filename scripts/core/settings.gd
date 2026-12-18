@@ -25,6 +25,9 @@ const MAX_FPS_VALUES: Array[int] = [0, 60, 120, 144, 240]
 const MAX_FPS_NAMES: Array[String] = ["Unlimited", "60", "120", "144", "240"]
 const PARTICLE_QUALITY_NAMES: Array[String] = ["Low", "Medium", "High"]
 const HIT_SOUND_NAMES: Array[String] = ["CS2 Crisp", "Metallic", "Classic"]
+const GRENADE_PREVIEW_MIN := 10.0
+const GRENADE_PREVIEW_MAX := 80.0
+const GRENADE_PREVIEW_DEFAULT := 40.0
 
 var save_enabled := true
 
@@ -93,7 +96,23 @@ var minimap_zoom := 24.0
 var show_killfeed := true
 var show_damage_numbers := true
 var hud_scale := 1.0
+var hud_opacity := 1.0
 var hardcore_mode := false
+var auto_reload := true
+var show_hitmarker := true
+## Impact feel: kill hit-stop intensity (0..100), touch vibration toggle and strength.
+var hit_stop := 100
+var vibrate := true
+var vibrate_strength := 0.8
+var low_health_heartbeat := true
+## Scales camera FOV/roll kick and hitmarker size (0..1, default full).
+var hit_feedback := 1.0
+## Maximum arc length of the grenade trajectory preview, in metres.
+var grenade_preview_enabled := true
+var grenade_preview_distance := GRENADE_PREVIEW_DEFAULT
+
+## Initial values of every key, captured before the file is loaded.
+var _defaults: Dictionary[StringName, Variant] = {}
 
 const _KEYS: Array[StringName] = [
 	&"crosshair_style", &"crosshair_color_index", &"crosshair_custom_color",
@@ -112,26 +131,114 @@ const _KEYS: Array[StringName] = [
 	&"touch_sensitivity", &"touch_button_scale", &"touch_opacity",
 	&"show_fps", &"show_telemetry", &"show_minimap", &"minimap_rotate",
 	&"minimap_zoom", &"show_killfeed", &"show_damage_numbers", &"hud_scale",
-	&"hardcore_mode",
+	&"hardcore_mode", &"hud_opacity", &"auto_reload", &"show_hitmarker",
+	&"grenade_preview_enabled", &"grenade_preview_distance",
+	&"hit_stop", &"vibrate", &"vibrate_strength", &"low_health_heartbeat", &"hit_feedback",
 ]
 
 
 func _ready() -> void:
+	for key in _KEYS:
+		_defaults[key] = get(key)
 	load_settings()
 	apply_all()
 
 
 func crosshair_color() -> Color:
-	var base := CROSSHAIR_COLORS[clampi(crosshair_color_index, 0, CROSSHAIR_COLORS.size() - 1)]
 	if crosshair_color_index < 0:
-		base = crosshair_custom_color
+		# -1 selects the custom colour.
+		return Color(crosshair_custom_color.r, crosshair_custom_color.g, crosshair_custom_color.b, crosshair_alpha)
+	var base := CROSSHAIR_COLORS[clampi(crosshair_color_index, 0, CROSSHAIR_COLORS.size() - 1)]
 	return Color(base.r, base.g, base.b, crosshair_alpha)
 
 
 func set_value(key: StringName, value: Variant) -> void:
-	set(key, value)
+	set(key, _clamp_value(key, value))
 	changed.emit(key)
 	apply_all()
+
+
+## Restores the given keys to their built-in defaults (used by per-tab reset).
+func reset_keys(keys: Array[StringName]) -> void:
+	for key in keys:
+		if not _defaults.has(key):
+			continue
+		set(key, _defaults[key])
+		changed.emit(key)
+	apply_all()
+	save_settings()
+
+
+## Keeps a stored value inside the range the rest of the code expects.
+func _clamp_value(key: StringName, value: Variant) -> Variant:
+	match key:
+		&"crosshair_style":
+			return clampi(int(value), 0, CROSSHAIR_STYLES.size() - 1)
+		&"crosshair_color_index":
+			return clampi(int(value), -1, CROSSHAIR_COLORS.size() - 1)
+		&"crosshair_length":
+			return clampf(float(value), 2.0, 24.0)
+		&"crosshair_thickness":
+			return clampf(float(value), 1.0, 6.0)
+		&"crosshair_gap":
+			return clampf(float(value), -4.0, 20.0)
+		&"crosshair_outline_thickness":
+			return clampf(float(value), 0.5, 3.0)
+		&"crosshair_alpha":
+			return clampf(float(value), 0.2, 1.0)
+		&"fov":
+			return clampf(float(value), 60.0, 120.0)
+		&"ads_fov_scale":
+			return clampf(float(value), 0.6, 1.2)
+		&"viewmodel_fov":
+			return clampf(float(value), 55.0, 85.0)
+		&"viewmodel_offset_x":
+			return clampf(float(value), -0.06, 0.06)
+		&"viewmodel_offset_y":
+			return clampf(float(value), -0.06, 0.06)
+		&"viewmodel_offset_z":
+			return clampf(float(value), -0.06, 0.06)
+		&"viewmodel_bob":
+			return clampf(float(value), 0.0, 1.5)
+		&"camera_shake":
+			return clampf(float(value), 0.0, 1.5)
+		&"resolution_scale":
+			return clampf(float(value), 0.5, 1.0)
+		&"msaa":
+			return clampi(int(value), 0, 2)
+		&"shadow_quality":
+			return clampi(int(value), 0, 2)
+		&"particles_quality":
+			return clampi(int(value), 0, 2)
+		&"master_volume", &"sfx_volume", &"ui_volume":
+			return clampf(float(value), 0.0, 1.0)
+		&"hit_sound_style":
+			return clampi(int(value), 0, HIT_SOUND_NAMES.size() - 1)
+		&"sensitivity":
+			return clampf(float(value), 0.2, 4.0)
+		&"ads_sensitivity":
+			return clampf(float(value), 0.2, 1.5)
+		&"touch_sensitivity":
+			return clampf(float(value), 0.2, 4.0)
+		&"touch_button_scale":
+			return clampf(float(value), 0.7, 1.4)
+		&"touch_opacity":
+			return clampf(float(value), 0.25, 1.0)
+		&"minimap_zoom":
+			return clampf(float(value), 16.0, 40.0)
+		&"hud_scale":
+			return clampf(float(value), 0.8, 1.25)
+		&"hud_opacity":
+			return clampf(float(value), 0.35, 1.0)
+		&"grenade_preview_distance":
+			return clampf(float(value), GRENADE_PREVIEW_MIN, GRENADE_PREVIEW_MAX)
+		&"hit_stop":
+			return clampi(int(value), 0, 100)
+		&"vibrate_strength":
+			return clampf(float(value), 0.0, 1.0)
+		&"hit_feedback":
+			return clampf(float(value), 0.0, 1.0)
+	return value
 
 
 func apply_crosshair_preset(preset_index: int) -> void:
@@ -190,6 +297,10 @@ func apply_crosshair_preset(preset_index: int) -> void:
 
 func apply_graphics_preset(preset: int) -> void:
 	graphics_preset = clampi(preset, 0, GRAPHICS_PRESETS.size() - 1)
+	# Every preset defines the full state, so switching never keeps old values.
+	max_fps = 0
+	vsync = false
+	physics_interpolation = false
 	match graphics_preset:
 		0:  # Low
 			resolution_scale = 0.7
@@ -298,7 +409,17 @@ func reset_defaults() -> void:
 	show_killfeed = true
 	show_damage_numbers = true
 	hud_scale = 1.0
+	hud_opacity = 1.0
 	hardcore_mode = false
+	auto_reload = true
+	show_hitmarker = true
+	hit_stop = 100
+	vibrate = true
+	vibrate_strength = 0.8
+	low_health_heartbeat = true
+	hit_feedback = 1.0
+	grenade_preview_enabled = true
+	grenade_preview_distance = GRENADE_PREVIEW_DEFAULT
 	apply_all()
 	save_settings()
 
@@ -372,6 +493,11 @@ func load_settings() -> void:
 	touch_opacity = clampf(touch_opacity, 0.25, 1.0)
 	minimap_zoom = clampf(minimap_zoom, 16.0, 40.0)
 	hud_scale = clampf(hud_scale, 0.8, 1.25)
+	hud_opacity = clampf(hud_opacity, 0.35, 1.0)
+	grenade_preview_distance = clampf(grenade_preview_distance, GRENADE_PREVIEW_MIN, GRENADE_PREVIEW_MAX)
+	hit_stop = clampi(hit_stop, 0, 100)
+	vibrate_strength = clampf(vibrate_strength, 0.0, 1.0)
+	hit_feedback = clampf(hit_feedback, 0.0, 1.0)
 
 
 func save_settings() -> void:
@@ -397,6 +523,6 @@ func _section_for(key: StringName) -> String:
 	if s in ["master_volume", "sfx_volume", "ui_volume", "hit_sound_style", "reverb_enabled"]:
 		return "audio"
 	if s in ["sensitivity", "ads_sensitivity", "invert_y", "toggle_ads", "toggle_crouch",
-			"touch_sensitivity", "touch_button_scale", "touch_opacity"]:
+			"auto_reload", "vibrate", "vibrate_strength", "touch_sensitivity", "touch_button_scale", "touch_opacity"]:
 		return "controls"
 	return "hud"

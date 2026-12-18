@@ -31,6 +31,7 @@ var _casings: Array[MeshInstance3D] = []
 var _casing_speed: Array[Vector3] = []
 var _casing_floor: Array[float] = []
 var _casing_age: Array[float] = []
+var _casing_hit_sound: Array[bool] = []
 var _next_casing := 0
 
 var _tracers: Array[MeshInstance3D] = []
@@ -54,10 +55,11 @@ func _ready() -> void:
 	_make_pool(&"sparks", _particles(12, 0.28, Color(1.0, 0.75, 0.35), 0.022, 6.5, -9.0, true, null))
 	_make_pool(&"headshot_sparks", _particles(16, 0.32, Color(1.0, 0.9, 0.48), 0.032, 7.5, -9.5, true, null))
 	_make_pool(&"splinters", _particles(9, 0.5, Color(0.5, 0.33, 0.18), 0.035, 3.6, -10.0, false, null))
-	_make_pool(&"blood", _particles(20, 0.48, Color(0.54, 0.02, 0.02, 0.96), 0.085, 3.8, -8.5, false, soft_texture()))
-	_make_pool(&"blood_gush", _particles(26, 0.58, Color(0.45, 0.01, 0.01, 0.98), 0.11, 5.4, -10.5, false, soft_texture()))
+	_make_pool(&"blood", _particles(28, 0.55, Color(0.68, 0.02, 0.02, 0.98), 0.11, 5.2, -9.5, false, soft_texture()))
+	_make_pool(&"blood_gush", _particles(36, 0.65, Color(0.58, 0.01, 0.01, 1.0), 0.14, 6.8, -11.0, false, soft_texture()))
 	_make_pool(&"blood_drip", _particles(6, 0.52, Color(0.48, 0.01, 0.01, 0.95), 0.048, 0.95, -13.5, false, soft_texture()))
 	_make_pool(&"mist", _particles(8, 0.42, Color(0.55, 0.03, 0.03, 0.52), 0.30, 1.2, -1.0, false, soft_texture()))
+	_make_pool(&"muzzle_smoke", _particles(5, 0.6, Color(0.78, 0.78, 0.8, 0.34), 0.085, 1.5, 0.6, false, soft_texture()))
 
 	var hole_quad := QuadMesh.new()
 	hole_quad.size = Vector2(0.11, 0.11)
@@ -102,6 +104,7 @@ func _ready() -> void:
 		_casing_speed.append(Vector3.ZERO)
 		_casing_floor.append(0.0)
 		_casing_age.append(99.0)
+		_casing_hit_sound.append(false)
 
 	var tracer_mesh := BoxMesh.new()
 	tracer_mesh.size = Vector3(0.014, 0.014, 1.0)
@@ -144,6 +147,9 @@ func _process(delta: float) -> void:
 		casing.rotate_object_local(Vector3.RIGHT, _casing_speed[i].length() * 6.0 * delta)
 		if casing.position.y < _casing_floor[i] and _casing_speed[i].y < 0.0:
 			casing.position.y = _casing_floor[i]
+			if not _casing_hit_sound[i] and absf(_casing_speed[i].y) > 0.25:
+				_casing_hit_sound[i] = true
+				Sfx.play_at(&"casing", casing.position, randf_range(0.9, 1.12), -13.0)
 			_casing_speed[i] = Vector3(_casing_speed[i].x * 0.4, _casing_speed[i].y * -0.35, _casing_speed[i].z * 0.4)
 
 	for i in TRACERS:
@@ -193,8 +199,10 @@ func impact(at: Vector3, normal: Vector3, surface: Surface) -> void:
 
 func blood(at: Vector3, direction: Vector3, lethal: bool = false) -> void:
 	_emit(&"blood", at, direction)
+	_emit(&"blood", at, -direction)
 	_emit(&"mist", at, direction)
 	if lethal:
+		_emit(&"blood_gush", at, -direction)
 		_emit(&"blood_gush", at, direction)
 	Sfx.play_at(&"hit_flesh", at, 1.0, -4.0)
 
@@ -243,6 +251,11 @@ func blood_splatter(at: Vector3, normal: Vector3) -> void:
 	decal.scale = Vector3.ONE * randf_range(0.75, 1.45)
 
 
+## Short-lived barrel smoke puff after an unsuppressed shot.
+func muzzle_smoke(at: Vector3, direction: Vector3) -> void:
+	_emit(&"muzzle_smoke", at, direction)
+
+
 func tracer(from: Vector3, to: Vector3) -> void:
 	var length := from.distance_to(to)
 	if length < 4.0:
@@ -274,6 +287,7 @@ func eject_casing(at: Vector3, side: Vector3, carried: Vector3) -> void:
 	_casings[index].rotation = Vector3(randf() * TAU, randf() * TAU, 0)
 	_casing_speed[index] = side * randf_range(1.6, 2.5) + Vector3.UP * randf_range(1.2, 2.0) + carried
 	_casing_age[index] = 0.0
+	_casing_hit_sound[index] = false
 	var query := PhysicsRayQueryParameters3D.create(at, at + Vector3.DOWN * 8.0, 1)
 	var hit := get_world_3d().direct_space_state.intersect_ray(query)
 	_casing_floor[index] = (hit.position.y if hit else at.y - 8.0) + 0.006
@@ -284,8 +298,8 @@ func explosion(at: Vector3, radius: float) -> void:
 	_next_explosion = (_next_explosion + 1) % EXPLOSIONS
 	for burst: CPUParticles3D in [_explosion_fire[idx], _explosion_smoke[idx], _explosion_debris[idx]]:
 		burst.global_position = at
+		# restart() resets the one-shot cycle and enables emission in one call.
 		burst.restart()
-		burst.emitting = true
 	var light := _explosion_lights[idx]
 	light.omni_range = radius * 2.2
 	light.global_position = at + Vector3.UP * 0.6
@@ -301,7 +315,7 @@ func nuke_flash(at: Vector3) -> void:
 
 
 func _emit(kind: StringName, at: Vector3, direction: Vector3) -> void:
-	if Settings.particles_quality == 0 and kind in [&"dust", &"chips", &"splinters"]:
+	if Settings.particles_quality == 0 and kind in [&"dust", &"chips", &"splinters", &"muzzle_smoke"]:
 		return
 	var pool: Array = _pools[kind]
 	var burst: CPUParticles3D = pool[_next[kind]]
@@ -309,7 +323,6 @@ func _emit(kind: StringName, at: Vector3, direction: Vector3) -> void:
 	burst.global_position = at
 	_face(burst, direction)
 	burst.restart()
-	burst.emitting = true
 
 
 func _make_pool(kind: StringName, template: CPUParticles3D) -> void:

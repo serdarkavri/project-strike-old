@@ -5,6 +5,8 @@ extends RigidBody3D
 var weapon_data: WeaponData
 var ammo := 0
 var reserve := 0
+## Keeps a perk reserve bonus from being applied twice when picked up.
+var reserve_bonus := false
 var attachments: Dictionary = {}
 var lifetime := 25.0
 
@@ -17,6 +19,7 @@ static func create(state: WeaponState, at: Transform3D, throw_vel: Vector3) -> D
 	pickup.weapon_data = state.data
 	pickup.ammo = state.ammo
 	pickup.reserve = state.reserve
+	pickup.reserve_bonus = state.reserve_bonus
 	pickup.attachments = state.attachments.duplicate()
 	pickup.global_transform = at
 	pickup.linear_velocity = throw_vel

@@ -39,6 +39,8 @@ var health := MAX_HEALTH
 var alive := false
 var crouching := false
 var grenades := 2
+## True while the player holds the grenade button and the preview arc is shown.
+var holding_grenade := false
 var weapons: Array[WeaponState] = []
 var weapon_index := 0
 
@@ -114,6 +116,7 @@ func spawn_at(point: Transform3D, loadout: Array[WeaponData], attach_maps: Array
 	alive = true
 	streak = 0
 	grenades = 2
+	holding_grenade = false
 	damage_log.clear()
 	last_damage_at.clear()
 	last_hurt_at = -100.0
@@ -135,6 +138,7 @@ func set_loadout(loadout: Array[WeaponData], attach_maps: Array = []) -> void:
 		var state := WeaponState.new(data, attach, ext_mag)
 		if perk == Game.Perk.SCAVENGER:
 			state.reserve *= 2
+			state.reserve_bonus = true
 		weapons.append(state)
 	weapon_index = 0
 	_emit_weapon_signals()
@@ -171,6 +175,10 @@ func equip_dropped_weapon(dropped: DroppedWeapon) -> void:
 	var picked := WeaponState.new(dropped.weapon_data, dropped.attachments, perk == Game.Perk.EXTENDED_MAG)
 	picked.ammo = clampi(dropped.ammo, 0, picked.max_magazine())
 	picked.reserve = maxi(dropped.reserve, 0)
+	picked.reserve_bonus = dropped.reserve_bonus
+	if perk == Game.Perk.SCAVENGER and not picked.reserve_bonus:
+		picked.reserve *= 2
+		picked.reserve_bonus = true
 	weapons[weapon_index] = picked
 	dropped.queue_free()
 	_emit_weapon_signals()
@@ -225,6 +233,8 @@ func set_crouching(value: bool) -> void:
 		return
 	crouching = value
 	var capsule := collider.shape as CapsuleShape3D
+	if capsule == null:
+		return
 	capsule.height = body_height()
 	collider.position.y = body_height() * 0.5
 
@@ -254,6 +264,7 @@ func tick(delta: float, trigger_held: bool) -> void:
 			_spray_shots = maxi(_spray_shots - 1, 0)
 			_spray_decay = 0.0
 	if not alive:
+		holding_grenade = false
 		if _was_bleeding or _was_regenerating:
 			_was_bleeding = false
 			_was_regenerating = false
@@ -308,11 +319,25 @@ func try_fire(origin: Vector3, direction: Vector3, aiming: bool) -> bool:
 	_spray_decay = 0.0
 	var data := state.data
 	Sfx.shot(data, origin, self is Player, state.is_suppressed())
+	if not state.is_suppressed():
+		var effects_node := _effects()
+		if effects_node != null:
+			effects_node.muzzle_smoke(muzzle_position(), direction)
 	var spread := current_spread(aiming)
-	for i in data.pellets:
-		_fire_ray(origin, _scatter(direction, spread), data, i < 3)
+	if data.pellets > 1:
+		# Multi-pellet weapons show one combined damage popup per shot.
+		var feedback := {"total": 0.0, "pos": Vector3.ZERO, "headshot": false, "killed": false, "hits": 0}
+		for i in data.pellets:
+			_fire_ray(origin, _scatter(direction, spread), data, i < 3, feedback)
+		if int(feedback["hits"]) > 0 and float(feedback["total"]) > 0.0:
+			damage_dealt.emit(float(feedback["total"]), feedback["pos"] as Vector3, bool(feedback["headshot"]), bool(feedback["killed"]))
+	else:
+		for i in data.pellets:
+			_fire_ray(origin, _scatter(direction, spread), data, i < 3)
 	shot_fired.emit(data)
 	ammo_changed.emit(state.ammo, state.reserve, state.is_reloading())
+	if Settings.auto_reload and state.ammo == 0 and state.reserve > 0:
+		reload()
 	return true
 
 
@@ -334,6 +359,9 @@ func current_spread(aiming: bool) -> float:
 func try_melee(origin: Vector3, direction: Vector3) -> bool:
 	if not alive or clock < _melee_ready_at:
 		return false
+	var fx := _effects()
+	if fx == null:
+		return false
 	_melee_ready_at = clock + MELEE_COOLDOWN
 	protected_until = 0.0
 	var hit := _raycast(origin, origin + direction * MELEE_RANGE)
@@ -345,34 +373,45 @@ func try_melee(origin: Vector3, direction: Vector3) -> bool:
 		victim._wound_local = victim.to_local(hpos)
 		Sfx.play_at(&"knife_hit", hpos, 1.0, -2.0)
 		_damage_target(victim, 100.0, false, "Knife", hpos)
-		controller.effects.blood(hpos, -direction, true)
+		fx.blood(hpos, -direction, true)
 	elif hit:
 		Sfx.play_at(&"knife_swing_0", origin, 1.0, -4.0)
-		controller.effects.impact(hit.position, hit.normal, hit.collider.get_meta("surface", Effects.Surface.CONCRETE))
+		fx.impact(hit.position, hit.normal, hit.collider.get_meta("surface", Effects.Surface.CONCRETE))
 	else:
 		Sfx.play_at(&"knife_swing_0", origin, 1.0, -4.0)
 	return true
 
 
-func try_grenade(origin: Vector3, direction: Vector3) -> bool:
-	if not alive or grenades <= 0 or clock < _grenade_ready_at:
+func can_throw_grenade() -> bool:
+	return alive and grenades > 0 and clock >= _grenade_ready_at
+
+
+## `lob` is the short underhand throw used while aiming.
+func try_grenade(origin: Vector3, direction: Vector3, lob := false) -> bool:
+	if not can_throw_grenade():
 		return false
+	var fx := _effects()
+	if fx == null:
+		return false
+	holding_grenade = false
 	_grenade_ready_at = clock + GRENADE_COOLDOWN
 	grenades -= 1
 	protected_until = 0.0
 	var grenade := Grenade.new()
 	grenade.thrower = self
-	controller.effects.add_child(grenade)
+	fx.add_child(grenade)
 	# Start no further than the nearest wall so it cannot be thrown through it.
 	var start := origin + direction * 0.6
 	var blocked := _raycast(origin, start, WORLD_MASK)
 	grenade.global_position = origin if blocked else start
-	grenade.linear_velocity = direction * 16.0 + Vector3.UP * 3.5 + velocity * 0.4
+	grenade.linear_velocity = Grenade.launch(direction, velocity, lob)
 	return true
 
 
 func take_damage(amount: float, attacker: Combatant, headshot: bool, weapon_name: String, from: Vector3) -> void:
-	if not alive or clock < protected_until or not controller.is_live():
+	if not alive or clock < protected_until:
+		return
+	if controller == null or not controller.is_live():
 		return
 	if attacker != null and attacker != self and not attacker.is_enemy(self):
 		return
@@ -403,19 +442,38 @@ func _die(killer: Combatant, headshot: bool, weapon_name: String) -> void:
 	died.emit(self, killer, headshot, weapon_name)
 
 
-func _damage_target(target: Combatant, amount: float, headshot: bool, weapon_name: String, hit_pos: Vector3 = Vector3.ZERO) -> void:
+func _damage_target(target: Combatant, amount: float, headshot: bool, weapon_name: String,
+		hit_pos: Vector3 = Vector3.ZERO, feedback: Dictionary = {}) -> void:
 	var was_alive := target.alive
 	target.take_damage(amount, self, headshot, weapon_name, global_position)
+	if not feedback.is_empty():
+		if was_alive:
+			feedback["total"] = float(feedback["total"]) + amount
+			feedback["hits"] = int(feedback["hits"]) + 1
+			if int(feedback["hits"]) == 1:
+				feedback["pos"] = hit_pos
+			feedback["headshot"] = bool(feedback["headshot"]) or headshot
+			feedback["killed"] = bool(feedback["killed"]) or not target.alive
+		return
 	if was_alive and hit_pos != Vector3.ZERO:
 		damage_dealt.emit(amount, hit_pos, headshot, not target.alive)
 
 
-func _fire_ray(origin: Vector3, direction: Vector3, data: WeaponData, show_tracer: bool) -> void:
+func _fire_ray(origin: Vector3, direction: Vector3, data: WeaponData, show_tracer: bool, feedback: Dictionary = {}) -> void:
+	var fx := _effects()
 	var state := weapon()
 	var dmg_base := state.effective_damage() if (state != null and state.data == data) else data.damage
 	var range_max := state.effective_range() if (state != null and state.data == data) else data.max_range
 	var end := origin + direction * range_max
 	var hit := _raycast(origin, end)
+	# Bots missing the player by a hair trigger a supersonic near-miss crack.
+	if self is Bot and controller != null and controller.player != null and controller.player.alive:
+		var target_player: Player = controller.player
+		if not (hit and hit.collider == target_player):
+			var seg_to: Vector3 = (hit.position as Vector3) if hit else end
+			var closest := Geometry3D.get_closest_point_to_segment(target_player.eye_position(), origin, seg_to)
+			if closest.distance_to(target_player.eye_position()) < 1.5 and origin.distance_to(target_player.eye_position()) > 2.0:
+				target_player.near_miss()
 	var wall_pen_mult := 1.0
 	if hit and not (hit.collider is Combatant) and perk == Game.Perk.FMJ:
 		# Probe up to 0.65 m behind thin cover for FMJ wall-bang penetration.
@@ -424,7 +482,8 @@ func _fire_ray(origin: Vector3, direction: Vector3, data: WeaponData, show_trace
 		var probe_start: Vector3 = hit_pos + direction * 0.68
 		var back := _raycast(probe_start, hit_pos + direction * 0.02, WORLD_MASK)
 		if back.is_empty():
-			controller.effects.impact(hit_pos, hit_norm, hit.collider.get_meta("surface", Effects.Surface.CONCRETE))
+			if fx != null:
+				fx.impact(hit_pos, hit_norm, hit.collider.get_meta("surface", Effects.Surface.CONCRETE))
 			hit = _raycast(probe_start, end)
 			wall_pen_mult = 0.55
 	if hit:
@@ -439,30 +498,39 @@ func _fire_ray(origin: Vector3, direction: Vector3, data: WeaponData, show_trace
 			else:
 				headshot = end.y - target.global_position.y > target.body_height() - 0.36
 				zone = &"head" if headshot else &"chest"
-			var travelled := origin.distance_to(end) / range_max
+			var travelled := origin.distance_to(end) / maxf(range_max, 0.001)
 			var falloff := remap(clampf(travelled, 0.5, 1.0), 0.5, 1.0, 1.0, 0.6)
 			var zone_mult := data.headshot_multiplier if headshot else 1.0
 			var amount := dmg_base * falloff * zone_mult * wall_pen_mult
 			target._last_hit_impulse = direction * clampf(amount * 0.16, 4.0, 20.0)
 			target._last_hit_zone = zone
 			target._wound_local = target.to_local(end)
-			_damage_target(target, amount, headshot, data.display_name, end)
-			controller.effects.blood(end, -direction, headshot or not target.alive)
-			if headshot:
-				controller.effects.headshot_spark(end, -direction)
-			var behind := _raycast(end + direction * 0.15, end + direction * 3.5, WORLD_MASK)
-			if behind:
-				controller.effects.blood_splatter(behind.position, behind.normal)
+			_damage_target(target, amount, headshot, data.display_name, end, feedback)
+			if fx != null:
+				fx.blood(end, -direction, headshot or not target.alive)
+				if headshot:
+					fx.headshot_spark(end, -direction)
+				var behind := _raycast(end + direction * 0.15, end + direction * 3.5, WORLD_MASK)
+				if behind:
+					fx.blood_splatter(behind.position, behind.normal)
 		else:
-			controller.effects.impact(end, hit.normal, hit.collider.get_meta("surface", Effects.Surface.CONCRETE))
-	if show_tracer:
-		controller.effects.tracer(muzzle_position(), end)
+			if fx != null:
+				fx.impact(end, hit.normal, hit.collider.get_meta("surface", Effects.Surface.CONCRETE))
+	if show_tracer and fx != null:
+		fx.tracer(muzzle_position(), end)
 
 
 func _emit_weapon_signals() -> void:
 	weapon_changed.emit()
 	if weapon() != null:
 		ammo_changed.emit(weapon().ammo, weapon().reserve, weapon().is_reloading())
+
+
+## Effects node of the running match, or null when there is none.
+func _effects() -> Effects:
+	if controller == null:
+		return null
+	return controller.effects
 
 
 func _raycast(from: Vector3, to: Vector3, mask := SHOT_MASK) -> Dictionary:

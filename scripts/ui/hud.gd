@@ -48,6 +48,7 @@ var _feed_killer: Array[Label] = []
 var _feed_weapon: Array[Label] = []
 var _feed_victim: Array[Label] = []
 var _feed_age: Array[float] = []
+var _feed_flash: Array[float] = []
 var _feed_next := 0
 
 # Event feed (pooled)
@@ -64,12 +65,15 @@ var _bonus_age: Array[float] = []
 var _bonus_next := 0
 
 var _kill_banner: Label
+var _kill_line: ColorRect
 var _kill_tween: Tween
+var _kill_line_tween: Tween
 var _pickup_prompt: PanelContainer
 var _pickup_label: Label
 
 # Health & ammo
 var _vitals_panel: PanelContainer
+var _agent_label: Label
 var _health_label: Label
 var _health_bar: ProgressBar
 var _health_fill: StyleBoxFlat
@@ -78,6 +82,7 @@ var _ammo: Label
 var _reserve: Label
 var _weapon_name: Label
 var _grenade_lbl: Label
+var _slot_labels: Array[Label] = []
 
 # Killstreak slots
 var _streak_box: HBoxContainer
@@ -96,8 +101,13 @@ var _menu_title: Label
 var _resume: Button
 var _settings_overlay: SettingsMenu
 var _board_refresh := 0.0
+## Timer that keeps the HUD scale pivots centred after layout changes.
+var _pivot_refresh := 0.0
 var _fps_accum := 0.0
 var _pulse := 0.0
+## HUD text/sorting refresh accumulator: ~20 Hz instead of every rendered frame.
+var _status_accum := 0.0
+var _frame_ms := 16.7
 
 
 func _ready() -> void:
@@ -123,6 +133,7 @@ func _bind() -> void:
 	player.damage_dealt.connect(_overlay.show_damage_number)
 	player.was_hit.connect(_overlay.show_damage)
 	player.shot_fired.connect(_overlay.kick)
+	player.blast_near.connect(_overlay.show_blast)
 	player.health_changed.connect(_on_health_changed)
 	player.ammo_changed.connect(_on_ammo_changed)
 	player.weapon_changed.connect(_on_weapon_changed)
@@ -151,10 +162,24 @@ func _apply_hud_settings() -> void:
 		_feed_box.visible = Settings.show_killfeed
 	if _bonus_box != null:
 		_bonus_box.visible = not hc
-	var s := clampf(Settings.hud_scale, 0.8, 1.25)
-	for node: Control in [_minimap, _score_root, _vitals_panel, _streak_box, _feed_box, _bonus_box]:
+	# Panel opacity dims the informational HUD clusters; alerts and menus stay solid.
+	var alpha := clampf(Settings.hud_opacity, 0.35, 1.0)
+	for node: Control in [_minimap, _score_root, _vitals_panel, _streak_box, _feed_box, _bonus_box,
+			_event_box, _fps_badge, _telemetry_panel]:
 		if node != null:
-			node.scale = Vector2.ONE * s
+			node.modulate.a = alpha
+	_apply_hud_scale()
+
+
+## Scales the HUD panels around their own centre so nothing drifts off screen.
+func _apply_hud_scale() -> void:
+	var s := clampf(Settings.hud_scale, 0.8, 1.25)
+	for node: Control in [_minimap, _score_root, _vitals_panel, _streak_box, _feed_box, _bonus_box,
+			_event_box, _fps_badge, _telemetry_panel, _nuke_banner, _centre, _kill_banner, _pickup_prompt]:
+		if node == null:
+			continue
+		node.scale = Vector2.ONE * s
+		node.pivot_offset = node.size * 0.5
 
 
 func _process(delta: float) -> void:
@@ -166,14 +191,22 @@ func _process(delta: float) -> void:
 		else:
 			set_paused(not get_tree().paused)
 	_pulse += delta
+	_frame_ms = delta * 1000.0
 	_tick_pools(delta)
-	_update_status(delta)
+	_status_accum += delta
+	if _status_accum >= 0.05:
+		_update_status(_status_accum)
+		_status_accum = 0.0
 	var show_board := Input.is_action_pressed("scoreboard") or controller.phase == MatchController.Phase.OVER
 	_board.visible = show_board and not get_tree().paused
 	_board_refresh -= delta
 	if _board.visible and _board_refresh <= 0.0:
 		_board_refresh = 0.3
 		_fill_board()
+	_pivot_refresh -= delta
+	if _pivot_refresh <= 0.0:
+		_pivot_refresh = 0.5
+		_apply_hud_scale()
 
 
 func _notification(what: int) -> void:
@@ -243,6 +276,19 @@ func _on_weapon_changed() -> void:
 	var suffix := ("  ·  " + " / ".join(tags)) if not tags.is_empty() else ""
 	_weapon_name.text = state.data.display_name.to_upper() + suffix
 	_on_ammo_changed(state.ammo, state.reserve, state.is_reloading())
+	_update_slot_strip()
+
+
+## Slot strip under the weapon name: [1] PRIMARY / [2] SECONDARY with the active one lit.
+func _update_slot_strip() -> void:
+	for i in _slot_labels.size():
+		var lbl := _slot_labels[i]
+		if i >= player.weapons.size():
+			lbl.visible = false
+			continue
+		lbl.visible = true
+		lbl.text = "[%d] %s" % [i + 1, player.weapons[i].data.display_name.to_upper()]
+		lbl.add_theme_color_override("font_color", UiTheme.EMERALD if i == player.weapon_index else UiTheme.MUTED)
 
 
 func _on_ammo_changed(ammo: int, reserve: int, reloading: bool) -> void:
@@ -274,8 +320,9 @@ func _on_kill(killer: Combatant, victim: Combatant, weapon_name: String, headsho
 	_feed_styles[i].border_color = (UiTheme.EMERALD if killer == player else UiTheme.RED) if involved else UiTheme.HAIR
 	_feed_styles[i].bg_color = Color(0.09, 0.2, 0.16, 0.86) if killer == player else Color(0.059, 0.071, 0.086, 0.78)
 	_feed_age[i] = 0.0
+	_feed_flash[i] = 0.22 if involved else 0.10
 	_feed_panels[i].visible = true
-	_feed_panels[i].modulate.a = 1.0
+	_feed_panels[i].modulate = Color(1.0, 1.0, 1.0, 1.0)
 	_feed_box.move_child(_feed_panels[i], -1)
 
 
@@ -301,25 +348,42 @@ func _on_reward(text: String, points: int) -> void:
 	_bonus_panels[i].visible = true
 	_bonus_panels[i].modulate.a = 1.0
 	_bonus_box.move_child(_bonus_panels[i], 0)
+	_overlay.show_score_popup(text, points)
 
 
 func _on_nuke_started(_seconds: float, _caller: Combatant) -> void:
 	_overlay.trigger_nuke_flash()
 
 
-func _on_player_kill(victim: Combatant, headshot: bool) -> void:
+func _on_player_kill(victim: Combatant, headshot: bool, weapon_name: String = "") -> void:
 	if Settings.hardcore_mode:
 		return
-	_kill_banner.text = ("HEADSHOT  " if headshot else "ELIMINATED  ") + victim.display_name.to_upper()
-	_kill_banner.modulate = UiTheme.AMBER if headshot else UiTheme.RED
+	var victim_tag := victim.display_name.to_upper()
+	var headline := ("HEADSHOT  ·  " if headshot else "ELIMINATED  ·  ") + victim_tag
+	var weapon_tag := weapon_name.to_upper()
+	_kill_banner.text = (headline + "   ·   " + weapon_tag) if weapon_tag != "" else headline
+	var accent := UiTheme.AMBER if headshot else UiTheme.RED
+	_kill_banner.modulate = accent
 	if _kill_tween != null:
 		_kill_tween.kill()
 	_kill_banner.pivot_offset = _kill_banner.size * 0.5
 	_kill_banner.scale = Vector2.ONE * 1.35
 	_kill_tween = create_tween()
 	_kill_tween.tween_property(_kill_banner, "scale", Vector2.ONE, 0.16).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_BACK)
-	_kill_tween.tween_interval(1.3)
-	_kill_tween.tween_property(_kill_banner, "modulate:a", 0.0, 0.3)
+	_kill_tween.tween_interval(1.0)
+	_kill_tween.tween_property(_kill_banner, "modulate:a", 0.0, 0.25)
+	# Horizontal accent line under the banner: grows from the centre, then fades.
+	if _kill_line != null:
+		if _kill_line_tween != null:
+			_kill_line_tween.kill()
+		_kill_line.color = accent
+		_kill_line.modulate.a = 1.0
+		_kill_line.pivot_offset = _kill_line.custom_minimum_size * 0.5
+		_kill_line.scale = Vector2(0.15, 1.0)
+		_kill_line_tween = create_tween()
+		_kill_line_tween.set_parallel(true)
+		_kill_line_tween.tween_property(_kill_line, "scale", Vector2.ONE, 0.18).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
+		_kill_line_tween.tween_property(_kill_line, "modulate:a", 0.0, 0.3).set_delay(1.0)
 
 
 func _on_finished(won: bool, headline: String) -> void:
@@ -375,7 +439,10 @@ func _tick_pools(delta: float) -> void:
 		if not _feed_panels[i].visible:
 			continue
 		_feed_age[i] += delta
-		_feed_panels[i].modulate.a = clampf((FEED_SECONDS - _feed_age[i]) / 0.4, 0.0, 1.0)
+		_feed_flash[i] = maxf(_feed_flash[i] - delta, 0.0)
+		var flash := clampf(_feed_flash[i] / 0.22, 0.0, 1.0)
+		var alpha := clampf((FEED_SECONDS - _feed_age[i]) / 0.4, 0.0, 1.0)
+		_feed_panels[i].modulate = Color(1.0 + flash * 0.8, 1.0 + flash * 0.8, 1.0 + flash * 0.8, alpha)
 		if _feed_age[i] >= FEED_SECONDS:
 			_feed_panels[i].visible = false
 	for i in EVENT_SLOTS:
@@ -398,6 +465,12 @@ func _update_status(delta: float) -> void:
 	var seconds := ceili(controller.time_left)
 	_time_label.text = "%02d:%02d" % [seconds / 60, seconds % 60]
 	var hc_tag := "  ·  HARDCORE" if Settings.hardcore_mode else ""
+	var order := controller.standings()
+	var top_kills := 0
+	var top_gun_level := 0
+	if not order.is_empty():
+		top_kills = order[0].kills
+		top_gun_level = order[0].gun_level
 	if Game.is_team_mode():
 		_blue_tag.text = "BLU"
 		_red_tag.text = "RED"
@@ -408,13 +481,13 @@ func _update_status(delta: float) -> void:
 		_blue_tag.text = "YOU"
 		_red_tag.text = "TOP"
 		_blue_score.text = str(mini(player.gun_level + 1, controller.score_limit()))
-		_red_score.text = str(mini(controller.standings()[0].gun_level + 1, controller.score_limit()))
+		_red_score.text = str(mini(top_gun_level + 1, controller.score_limit()))
 		_goal_label.text = "GUN LEVEL / %d%s" % [controller.score_limit(), hc_tag]
 	else:
 		_blue_tag.text = "YOU"
 		_red_tag.text = "TOP"
 		_blue_score.text = str(player.kills)
-		_red_score.text = str(controller.standings()[0].kills)
+		_red_score.text = str(top_kills)
 		_goal_label.text = "FIRST TO %d%s" % [controller.score_limit(), hc_tag]
 
 	_points.visible = Game.mode == Game.Mode.CONQUEST
@@ -435,7 +508,7 @@ func _update_status(delta: float) -> void:
 	if _nuke_banner.visible:
 		_nuke_banner.text = "TACTICAL NUKE INBOUND  %.1f" % maxf(controller.nuke_left, 0.0)
 
-	_grenade_lbl.text = "FRAG x%d" % player.grenades
+	_grenade_lbl.text = "FRAG x%d%s" % [player.grenades, _kit_suffix()]
 	if _bleed_label.visible and player.is_bleeding():
 		_bleed_label.modulate.a = 0.55 + 0.45 * absf(sin(_pulse * 6.0))
 	else:
@@ -456,7 +529,7 @@ func _update_status(delta: float) -> void:
 	if _fps_accum >= 0.25:
 		_fps_accum = 0.0
 		_fps_label.text = "FPS: %d" % Engine.get_frames_per_second()
-		_telemetry_label.text = "FRAME %.2f ms   TICK 60 Hz   PING 0 ms" % (delta * 1000.0)
+		_telemetry_label.text = "FRAME %.2f ms   TICK 60 Hz   PING 0 ms" % _frame_ms
 
 
 func _update_streak_slots() -> void:
@@ -485,21 +558,39 @@ func _fill_board() -> void:
 	for child in _board_grid.get_children():
 		_board_grid.remove_child(child)
 		child.queue_free()
-	var rows: Array = [["PLAYER", "SCORE", "K", "D", "A"]]
+	for header_i in 6:
+		var header_label := _label(15)
+		header_label.text = ["PLAYER", "TEAM", "SCORE", "K", "D", "A"][header_i]
+		header_label.custom_minimum_size.x = 190 if header_i == 0 else 70
+		header_label.add_theme_color_override("font_color", UiTheme.MUTED)
+		_board_grid.add_child(header_label)
 	for entry in controller.standings():
-		rows.append([entry.display_name, str(entry.score), str(entry.kills), str(entry.deaths), str(entry.assists), entry])
-	for row: Array in rows:
-		for column in 5:
+		var cells: Array[String] = [entry.display_name, _team_text(entry), str(entry.score),
+			str(entry.kills), str(entry.deaths), str(entry.assists)]
+		var tint := UiTheme.INK2
+		if entry == player:
+			tint = Game.selected_agent().color
+		elif entry.team >= 0:
+			tint = MatchController.TEAM_COLORS[entry.team].lightened(0.4)
+		for column in 6:
 			var label := _label(17)
-			label.text = row[column]
+			label.text = cells[column]
 			label.custom_minimum_size.x = 190 if column == 0 else 70
-			if row.size() == 5:
-				label.modulate = UiTheme.MUTED
-			elif row[5] == player:
-				label.modulate = UiTheme.EMERALD
-			elif (row[5] as Combatant).team >= 0:
-				label.modulate = MatchController.TEAM_COLORS[(row[5] as Combatant).team].lightened(0.4)
+			label.modulate = tint
 			_board_grid.add_child(label)
+
+
+func _team_text(entry: Combatant) -> String:
+	if Game.is_team_mode() and entry.team >= 0:
+		return MatchController.TEAM_NAMES[entry.team]
+	return "FFA" if Game.mode == Game.Mode.FREE_FOR_ALL else "—"
+
+
+func _kit_suffix() -> String:
+	if Game.mode == Game.Mode.GUN_GAME:
+		return ""
+	var index := clampi(Game.active_loadout, 0, Game.LOADOUT_NAMES.size() - 1)
+	return "   ·   KIT %s" % Game.LOADOUT_NAMES[index]
 
 
 func _name_color(who: Combatant) -> Color:
@@ -623,6 +714,7 @@ func _build() -> void:
 		_feed_weapon.append(weapon)
 		_feed_victim.append(victim)
 		_feed_age.append(99.0)
+		_feed_flash.append(0.0)
 
 	# Bonus feed (right, below crosshair line)
 	_bonus_box = VBoxContainer.new()
@@ -653,10 +745,21 @@ func _build() -> void:
 		_event_age.append(99.0)
 
 	# Centre kill banner + pickup prompt
-	_kill_banner = _label(28)
+	_kill_banner = _label(30)
 	_kill_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_kill_banner.modulate.a = 0.0
 	_place(_kill_banner, Control.PRESET_HCENTER_WIDE, Vector2(0, 100))
+
+	# Thin accent line under the kill banner; tweened from the centre on each kill.
+	var kill_line_wrap := CenterContainer.new()
+	kill_line_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_kill_line = ColorRect.new()
+	_kill_line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_kill_line.custom_minimum_size = Vector2(280, 3)
+	_kill_line.color = UiTheme.RED
+	_kill_line.modulate.a = 0.0
+	kill_line_wrap.add_child(_kill_line)
+	_place(kill_line_wrap, Control.PRESET_TOP_WIDE, Vector2(0, 142))
 
 	_pickup_prompt = UiTheme.panel_box(Color(0.059, 0.071, 0.086, 0.86), UiTheme.EMERALD, 4, 8)
 	_pickup_prompt.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -723,7 +826,7 @@ func _build() -> void:
 	# Tab scoreboard
 	_board = UiTheme.panel_box(UiTheme.BAND, UiTheme.HAIR, 8, 20)
 	_board_grid = GridContainer.new()
-	_board_grid.columns = 5
+	_board_grid.columns = 6
 	_board.add_child(_board_grid)
 	_place(_board, Control.PRESET_CENTER, Vector2(0, -60))
 	_board.visible = false
@@ -751,7 +854,7 @@ func _build() -> void:
 	_menu.visible = false
 
 	_settings_overlay = SettingsMenu.new()
-	_settings_overlay.custom_minimum_size = Vector2(920, 560)
+	_settings_overlay.custom_minimum_size = Vector2(1040, 620)
 	add_child(_settings_overlay)
 	_settings_overlay.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	_settings_overlay.grow_horizontal = Control.GROW_DIRECTION_BOTH
@@ -773,6 +876,13 @@ func _build_vitals(touch: bool) -> void:
 	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	col.add_theme_constant_override("separation", 4)
 	_vitals_panel.add_child(col)
+
+	# Operator identity strip: selected agent callsign, role and accent colour.
+	var agent := Game.selected_agent()
+	_agent_label = _label(11)
+	_agent_label.text = "%s  ·  %s" % [agent.callsign.to_upper(), agent.role]
+	_agent_label.add_theme_color_override("font_color", agent.color)
+	col.add_child(_agent_label)
 
 	var top := HBoxContainer.new()
 	top.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -828,6 +938,14 @@ func _build_vitals(touch: bool) -> void:
 	_grenade_lbl = _label(12)
 	_grenade_lbl.add_theme_color_override("font_color", UiTheme.INK2)
 	info.add_child(_grenade_lbl)
+	var slot_row := HBoxContainer.new()
+	slot_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	slot_row.add_theme_constant_override("separation", 10)
+	info.add_child(slot_row)
+	for i in 2:
+		var slot_lbl := _label(11)
+		slot_row.add_child(slot_lbl)
+		_slot_labels.append(slot_lbl)
 
 
 func _team_tag(parent: Control, color: Color) -> Label:

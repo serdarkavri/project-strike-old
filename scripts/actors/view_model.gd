@@ -7,12 +7,15 @@ const ARMS := preload("res://assets/characters/arms.glb")
 const KNIFE := preload("res://assets/weapons/knife.glb")
 const GRENADE := preload("res://assets/weapons/grenade.glb")
 const HIP := Vector3(0.085, -0.19, -0.19)
-const HIP_PISTOL := Vector3(0.08, -0.165, -0.36)
+## CS2-style pistol hold: close to the camera, lower right, enlarged 1.36x in the .tres data.
+const HIP_PISTOL := Vector3(0.095, -0.152, -0.255)
+const PISTOL_HIP_YAW := 2.0
 const SWAP_TIME := 0.38
 const MELEE_TIME := 0.45
 const THROW_TIME := 0.5
 const PUMP_TIME := 0.42
 const SHELL_CYCLES := 4
+const INSPECT_TIME := 1.6
 
 var gun: WeaponModel
 var aim_blend := 0.0
@@ -35,6 +38,7 @@ var _reload_total := 1.0
 var _swap_left := 0.0
 var _melee_left := 0.0
 var _throw_left := 0.0
+var _inspect_left := 0.0
 var _pending: WeaponData
 var _pending_attach: Dictionary = {}
 var _pump_left := 0.0
@@ -44,6 +48,9 @@ var _ads_speed := 1.0
 var _arms_materials: Array[BaseMaterial3D] = []
 var _prop_materials: Array[BaseMaterial3D] = []
 var _current_fov := 75.0
+## Cached arms rest-pose bone indices and transforms (no per-frame find_bone).
+var _rest_bone_indices: Array[int] = []
+var _rest_bone_poses: Array[Transform3D] = []
 
 
 func _ready() -> void:
@@ -56,6 +63,9 @@ func _ready() -> void:
 	_skeleton.add_child(_ik)
 	_ik.setup(_skeleton)
 	_ik.elbows_from_pose = true
+	for bone: String in ArmIK.HANDS.arms_rest:
+		_rest_bone_indices.append(_skeleton.find_bone(bone))
+		_rest_bone_poses.append(ArmIK.HANDS.arms_rest[bone] as Transform3D)
 	_current_fov = Settings.viewmodel_fov
 	_arms_materials = WeaponModel.prepare_first_person(_arms, _current_fov)
 	for mat in _arms_materials:
@@ -81,6 +91,7 @@ func _prop(scene: PackedScene, offset: Vector3) -> Node3D:
 
 func set_weapon(data: WeaponData, instant := false, attach_ids: Dictionary = {}, ads_speed := 1.0) -> void:
 	_reload_left = 0.0
+	_inspect_left = 0.0
 	_ads_speed = ads_speed
 	if is_instance_valid(gun) and gun.data == data and gun.attachments == attach_ids:
 		return
@@ -94,17 +105,36 @@ func set_weapon(data: WeaponData, instant := false, attach_ids: Dictionary = {},
 
 
 func fire(data: WeaponData, recoil_scale := 1.0) -> void:
+	_inspect_left = 0.0
 	var strength := data.recoil * recoil_scale
 	var damp := lerpf(1.0, 0.55, aim_blend)
-	_offset_speed += Vector3(randf_range(-0.12, 0.12), 0.1, 1.05 + strength * 0.5) * damp
-	_tilt_speed += Vector3(1.5 + strength * 1.6, randf_range(-0.8, 0.8), randf_range(-1.6, 1.6)) * damp
-	gun.fire_flash(true)
+	var profile := _kick_profile(data)
+	_offset_speed += Vector3(randf_range(-0.12, 0.12), 0.1, 1.05 + strength * 0.5) * damp * profile.x
+	_tilt_speed += Vector3(1.5 + strength * 1.6, randf_range(-0.8, 0.8), randf_range(-1.6, 1.6)) * damp * profile.y
+	if is_instance_valid(gun):
+		gun.fire_flash(true)
 	if data.pump_action:
 		_pump_left = PUMP_TIME
 
 
+## Per-weapon-class viewmodel kick: x scales position throw, y scales rotation snap.
+func _kick_profile(data: WeaponData) -> Vector2:
+	var pos_scale := clampf(0.85 + data.recoil * 0.22, 0.8, 1.9)
+	var rot_scale := clampf(0.8 + data.recoil * 0.35, 0.8, 2.3)
+	if data.pellets > 1:
+		pos_scale *= 1.35
+		rot_scale *= 1.35
+	elif data.has_scope:
+		rot_scale *= 1.15
+	elif data.is_pistol():
+		pos_scale *= 0.9
+		rot_scale *= 1.15
+	return Vector2(pos_scale, rot_scale)
+
+
 ## `empty` plays the longer version that also closes the bolt.
 func reload(seconds: float, empty := false) -> void:
+	_inspect_left = 0.0
 	_reload_clip = ArmIK.HANDS.clips["reload_empty" if empty else "reload"]
 	_bolt_open = empty
 	_reload_left = seconds
@@ -116,11 +146,20 @@ func cancel_reload() -> void:
 
 
 func melee() -> void:
+	_inspect_left = 0.0
 	_melee_left = MELEE_TIME
 
 
 func throw_grenade() -> void:
+	_inspect_left = 0.0
 	_throw_left = THROW_TIME
+
+
+## Weapon inspect: turns the gun across the view for 1.6 s. Cancelled by fire or reload.
+func inspect() -> void:
+	if _reload_left > 0.0 or _swap_left > 0.0 or _melee_left > 0.0 or _throw_left > 0.0 or _pump_left > 0.0:
+		return
+	_inspect_left = INSPECT_TIME
 
 
 func land(speed: float) -> void:
@@ -129,16 +168,22 @@ func land(speed: float) -> void:
 
 
 func muzzle_position() -> Vector3:
+	if not is_instance_valid(gun):
+		return global_position
 	return gun.to_global(gun.muzzle_point)
 
 
 func ejector_position() -> Vector3:
+	if not is_instance_valid(gun):
+		return global_position
 	return gun.to_global(gun.ejector_point)
 
 
 ## `look` is the view rotation this frame in radians, `speed` in m/s.
 func update(delta: float, look: Vector2, speed: float, aiming: bool, sprinting: bool, on_floor: bool) -> void:
 	_advance_timers(delta)
+	if not is_instance_valid(gun):
+		return
 	var busy := _reload_left > 0.0 or _swap_left > 0.0
 	var ads_rate := 8.5 * _ads_speed
 	if aiming and not busy:
@@ -163,7 +208,8 @@ func update(delta: float, look: Vector2, speed: float, aiming: bool, sprinting: 
 	var ads_basis := Basis(Vector3.RIGHT, deg_to_rad(gun.data.aim_pitch_deg))
 	var sights := Vector3(0.0, 0.0, -gun.data.aim_distance) - ads_basis * gun.sight_point
 	var at := hip.lerp(sights, aim)
-	var turn := Vector3(deg_to_rad(gun.data.aim_pitch_deg) * aim, deg_to_rad(1.5) * (1.0 - aim), 0.0)
+	var hip_yaw := PISTOL_HIP_YAW if pistol else 1.5
+	var turn := Vector3(deg_to_rad(gun.data.aim_pitch_deg) * aim, deg_to_rad(hip_yaw) * (1.0 - aim), 0.0)
 	_arms.transform = Transform3D(Basis.IDENTITY, custom_hip * 0.45 * (1.0 - aim)) * ArmIK.HANDS.arms_root.translated(Vector3(0, -gun.data.arms_drop, 0))
 	at += bob + _offset + Vector3(_sway.x, -_sway.y, 0) * (0.5 - aim * 0.4)
 	turn += _tilt + Vector3(_sway.y * -1.0, _sway.x * 1.1, _sway.x * 1.6 + cos(_bob) * 0.012 * stride) * (1.0 - aim * 0.75)
@@ -171,6 +217,11 @@ func update(delta: float, look: Vector2, speed: float, aiming: bool, sprinting: 
 	var run := smoothstep(0.0, 1.0, _sprint_blend)
 	at += Vector3(-0.03, -0.045, 0.03) * run
 	turn += Vector3(-0.3, 0.62, 0.22) * run
+	if _inspect_left > 0.0:
+		var inspect_progress := 1.0 - _inspect_left / INSPECT_TIME
+		var inspect_blend := smoothstep(0.0, 0.18, inspect_progress) * (1.0 - smoothstep(0.82, 1.0, inspect_progress))
+		at += Vector3(-0.09, 0.055, 0.04) * inspect_blend
+		turn += Vector3(-0.6, 0.85, 0.35) * inspect_blend
 	if _swap_left > 0.0:
 		var swap := sin(PI * clampf(_swap_left / SWAP_TIME, 0.0, 1.0))
 		at += Vector3(0.02, -0.3, 0.06) * swap
@@ -216,9 +267,11 @@ func update(delta: float, look: Vector2, speed: float, aiming: bool, sprinting: 
 		gun.set_bolt(pump)
 		left.origin.z += pump * gun.data.bolt_travel
 	gun.transform = gun_at
-	for bone: String in ArmIK.HANDS.arms_rest:
-		var index := _skeleton.find_bone(bone)
-		var rest: Transform3D = ArmIK.HANDS.arms_rest[bone]
+	for i in _rest_bone_indices.size():
+		var index := _rest_bone_indices[i]
+		if index < 0:
+			continue
+		var rest := _rest_bone_poses[i]
 		_skeleton.set_bone_pose_position(index, rest.origin)
 		_skeleton.set_bone_pose_rotation(index, rest.basis.get_rotation_quaternion())
 		_skeleton.set_bone_pose_scale(index, Vector3.ONE)
@@ -274,6 +327,7 @@ func _advance_timers(delta: float) -> void:
 	_reload_left = maxf(_reload_left - delta, 0.0)
 	_melee_left = maxf(_melee_left - delta, 0.0)
 	_throw_left = maxf(_throw_left - delta, 0.0)
+	_inspect_left = maxf(_inspect_left - delta, 0.0)
 	_pump_left = maxf(_pump_left - delta, 0.0)
 	if _swap_left > 0.0:
 		_swap_left = maxf(_swap_left - delta, 0.0)
@@ -284,6 +338,8 @@ func _advance_timers(delta: float) -> void:
 
 
 func set_fov_override(fov: float) -> void:
+	if is_equal_approx(fov, _current_fov):
+		return
 	_current_fov = fov
 	for mat in _arms_materials:
 		if is_instance_valid(mat):

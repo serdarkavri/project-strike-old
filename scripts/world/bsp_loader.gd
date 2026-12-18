@@ -127,6 +127,9 @@ static func load_into(arena: Arena, path: String) -> Dictionary:
 		var mdl: Dictionary = models[job.model_idx]
 		var first_face: int = mdl.firstface
 		var num_faces: int = mdl.numfaces
+		if first_face < 0 or num_faces < 0:
+			push_warning("BSP model %d has an invalid face range" % job.model_idx)
+			continue
 		var ent_offset := to_godot(job.offset as Vector3)
 
 		for fi in range(first_face, mini(first_face + num_faces, faces.size())):
@@ -558,6 +561,7 @@ static func _read_lump(bytes: PackedByteArray, entry: Dictionary) -> PackedByteA
 	var chunk := bytes.slice(ofs, ofs + length)
 	# Skip LZMA-compressed lumps safely if present.
 	if chunk.size() >= 4 and chunk[0] == 0x4C and chunk[1] == 0x5A and chunk[2] == 0x4D and chunk[3] == 0x41:
+		push_warning("BSP lump is LZMA compressed and cannot be read")
 		return PackedByteArray()
 	return chunk
 

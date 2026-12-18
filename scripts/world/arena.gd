@@ -105,6 +105,8 @@ func random_point() -> Vector3:
 	var side: Array = spawns[randi() % 2]
 	if randf() < 0.45 and not conquest_points.is_empty():
 		return conquest_points[randi() % conquest_points.size()]
+	if side.is_empty():
+		return Vector3.ZERO
 	return (side[randi() % side.size()] as Transform3D).origin
 
 

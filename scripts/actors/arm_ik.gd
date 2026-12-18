@@ -54,6 +54,8 @@ func _process_modification_with_delta(_delta: float) -> void:
 func apply() -> void:
 	if _skeleton == null or weight <= 0.0:
 		return
+	if _sides.size() < 2:
+		return
 	_bend_spine()
 	if place_gun.is_valid():
 		place_gun.call()
@@ -77,12 +79,14 @@ func error() -> float:
 func _bend_spine() -> void:
 	if is_zero_approx(aim_pitch) and is_zero_approx(twist) and flinch.is_zero_approx():
 		return
+	if _spine.is_empty():
+		return
 	var to_local := _skeleton.global_transform.basis.orthonormalized().inverse()
 	var owner_basis := (_skeleton.owner as Node3D).get_parent_node_3d().global_basis.orthonormalized()
 	var up := (to_local * Vector3.UP).normalized()
 	var right := (to_local * owner_basis.x).normalized()
 	var ahead := (to_local * -owner_basis.z).normalized()
-	var share := weight / _spine.size()
+	var share := weight / float(maxi(_spine.size(), 1))
 	var turn := Quaternion(up, twist * share) * Quaternion(right, (aim_pitch * 0.7 + flinch.x) * share) \
 			* Quaternion(ahead, flinch.y * share)
 	for bone in _spine:
@@ -92,6 +96,8 @@ func _bend_spine() -> void:
 
 
 func _solve(side: Dictionary, target_world: Transform3D) -> void:
+	if int(side.upper) < 0 or int(side.lower) < 0 or int(side.hand) < 0:
+		return
 	var to_local := _skeleton.global_transform.affine_inverse()
 	var turn := to_local.basis.orthonormalized()
 	var target := to_local * target_world.origin
@@ -121,7 +127,9 @@ func _solve(side: Dictionary, target_world: Transform3D) -> void:
 		pole = Vector3(0.55 * side.outward, -1.0, 0.25)
 		pole = pole - direction * pole.dot(direction)
 	pole = pole.normalized()
-	var cosine := clampf((l1 * l1 + distance * distance - l2 * l2) / (2.0 * l1 * distance), -1.0, 1.0)
+	var l1_safe := maxf(l1, 0.001)
+	var distance_safe := maxf(distance, 0.001)
+	var cosine := clampf((l1_safe * l1_safe + distance_safe * distance_safe - l2 * l2) / (2.0 * l1_safe * distance_safe), -1.0, 1.0)
 	var elbow := upper.origin + direction * l1 * cosine + pole * l1 * sqrt(1.0 - cosine * cosine)
 	upper.basis = (Basis(Quaternion((old_elbow - upper.origin).normalized(), (elbow - upper.origin).normalized())) * upper.basis).orthonormalized()
 	_skeleton.set_bone_global_pose(side.upper, upper)

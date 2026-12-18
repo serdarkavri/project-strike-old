@@ -154,7 +154,10 @@ func hit_zone_for_point(world_point: Vector3) -> StringName:
 	var head_idx := _skeleton.find_bone("Head")
 	if head_idx >= 0:
 		var head_pos := _skeleton.global_transform * _skeleton.get_bone_global_pose(head_idx).origin
-		if world_point.y >= head_pos.y - 0.06 or world_point.distance_to(head_pos) < 0.2:
+		# The head box has a top edge: shots above the skull are not headshots.
+		var head_top := head_pos.y + 0.22
+		var in_head_box := world_point.y >= head_pos.y - 0.06 and world_point.y <= head_top
+		if in_head_box or world_point.distance_to(head_pos) < 0.2:
 			return &"head"
 	var hips_idx := _skeleton.find_bone("Hips")
 	if hips_idx >= 0:
@@ -164,6 +167,24 @@ func hit_zone_for_point(world_point: Vector3) -> StringName:
 		if world_point.y < hips_pos.y + 0.16:
 			return &"stomach"
 	return &"chest"
+
+
+## World position of the wound for a hit zone (used for the extra death blood spray).
+func wound_position(zone: StringName) -> Vector3:
+	if _skeleton == null:
+		return global_position + Vector3.UP * 1.2
+	var bone_name := "Spine2"
+	match zone:
+		&"head":
+			bone_name = "Head"
+		&"stomach":
+			bone_name = "Hips"
+		&"limb":
+			bone_name = "LeftUpLeg"
+	var index := _skeleton.find_bone(bone_name)
+	if index < 0:
+		return global_position + Vector3.UP * 1.2
+	return _skeleton.global_transform * _skeleton.get_bone_global_pose(index).origin
 
 
 func die(from: Vector3, hit_impulse := Vector3.ZERO, hit_zone := &"chest", carry_velocity := Vector3.ZERO) -> void:
@@ -184,12 +205,28 @@ func die(from: Vector3, hit_impulse := Vector3.ZERO, hit_zone := &"chest", carry
 			_scale_fix.active = true
 		_ragdoll_sleep_left = RAGDOLL_SLEEP_SECONDS
 		_apply_ragdoll_impulse(from, hit_impulse, hit_zone, carry_velocity)
+		_schedule_body_fall(0.45)
 		return
 	var away := from - global_position
 	if Vector2(away.x, away.z).length() > 0.2:
 		_model.global_rotation.y = atan2(away.x, away.z)
 	_animation.speed_scale = 1.0
 	_animation.play("Death01", 0.08, 1.7)
+	_schedule_body_fall(0.5)
+
+
+## Body hitting the floor sound after the ragdoll collapse. Freed with the rig.
+func _schedule_body_fall(delay: float) -> void:
+	if not is_inside_tree():
+		return
+	var timer := Timer.new()
+	timer.one_shot = true
+	timer.wait_time = maxf(delay, 0.05)
+	timer.timeout.connect(func() -> void:
+		Sfx.play_at(&"body_fall", global_position, randf_range(0.9, 1.08), -5.0)
+		timer.queue_free())
+	add_child(timer)
+	timer.start()
 
 
 ## Local velocity: x = right, z = back. `pitch` is the aim angle in radians.
@@ -404,7 +441,7 @@ func _apply_ragdoll_impulse(from: Vector3, hit_impulse: Vector3, hit_zone: Strin
 			target_bone = "LeftUpLeg" if randf() < 0.5 else "RightUpLeg"
 	if _physical_bones.has(target_bone):
 		var bone := _physical_bones[target_bone]
-		var mult := 1.25 if hit_zone == &"head" else 1.0
+		var mult := 1.3 if hit_zone == &"head" else 1.0
 		bone.apply_impulse(impulse * mult + Vector3.UP * 1.2, Vector3(0, 0.03, 0))
 	if hit_zone == &"head" and _physical_bones.has("Spine2"):
 		_physical_bones["Spine2"].apply_central_impulse(impulse * 0.45)

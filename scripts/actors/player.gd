@@ -2,6 +2,8 @@ class_name Player
 extends Combatant
 ## First-person controller with CS2 aim punch, follow-recoil, FOV settings and pickups.
 
+signal blast_near(strength: float)
+
 const WALK_SPEED := 5.0
 const SPRINT_SPEED := 7.6
 const CROUCH_SPEED := 2.6
@@ -23,6 +25,8 @@ var nearby_pickup: DroppedWeapon = null
 var _pitch := 0.0
 var _recoil := 0.0
 var _recoil_yaw := 0.0
+## Yaw actually pushed into the body; the same amount is unwound again.
+var _recoil_yaw_applied := 0.0
 var _recoil_pending := Vector2.ZERO
 var _aim_punch := Vector2.ZERO
 var _step_distance := 0.0
@@ -42,6 +46,12 @@ var _aim_toggled := false
 var _last_vm_speed := 0.0
 var _last_vm_on_floor := true
 var _vm_fov := 75.0
+## Short camera FOV punch per shot, decays back to the aim FOV.
+var _fov_kick := 0.0
+var _last_whiz_ms := -1000
+var _heartbeat_left := 0.0
+## Pickup scan throttle timer (~12 Hz instead of every physics tick).
+var _pickup_scan_left := 0.0
 
 @onready var head: Node3D = $Head
 @onready var camera: Camera3D = $Head/Camera
@@ -83,6 +93,7 @@ func spawn_at(point: Transform3D, loadout: Array[WeaponData], attach_maps: Array
 	_pitch = 0.0
 	_recoil = 0.0
 	_recoil_yaw = 0.0
+	_recoil_yaw_applied = 0.0
 	_aim_punch = Vector2.ZERO
 	aiming = false
 	_aim_toggled = false
@@ -93,6 +104,10 @@ func spawn_at(point: Transform3D, loadout: Array[WeaponData], attach_maps: Array
 	_slide_left = 0.0
 	_slide_jump_left = 0.0
 	_recoil_pending = Vector2.ZERO
+	_fov_kick = 0.0
+	_last_whiz_ms = -1000
+	_heartbeat_left = 0.0
+	_pickup_scan_left = 0.0
 	nearby_pickup = null
 	view_model.visible = true
 	camera.fov = Settings.fov
@@ -153,8 +168,12 @@ func _physics_process(delta: float) -> void:
 		_update_death_view(delta)
 		return
 	if can_act:
-		_scan_pickup()
+		_pickup_scan_left -= delta
+		if _pickup_scan_left <= 0.0:
+			_pickup_scan_left = 0.08
+			_scan_pickup()
 		_handle_actions()
+		_update_heartbeat(delta)
 	_move(delta, can_act)
 	_update_view(delta)
 	if can_act:
@@ -196,6 +215,8 @@ func _handle_actions() -> void:
 		aiming = Input.is_action_pressed("aim") and not weapon().is_reloading()
 	if Input.is_action_just_pressed("reload"):
 		reload()
+	if Input.is_action_just_pressed("inspect"):
+		view_model.inspect()
 	if Input.is_action_just_pressed("switch_weapon"):
 		switch_weapon()
 	if Input.is_action_just_pressed("slot_primary"):
@@ -217,8 +238,13 @@ func _handle_actions() -> void:
 	if Input.is_action_just_pressed("melee") and try_melee(camera.global_position, _forward()):
 		view_model.melee()
 		shake(0.12)
-	if Input.is_action_just_pressed("grenade") and try_grenade(camera.global_position, _forward()):
-		view_model.throw_grenade()
+	# Hold the grenade button to preview the arc, release to throw; aim = short lob.
+	if Input.is_action_just_pressed("grenade") and can_throw_grenade() and not holding_grenade:
+		holding_grenade = true
+	elif holding_grenade and not Input.is_action_pressed("grenade"):
+		holding_grenade = false
+		if try_grenade(camera.global_position, _forward(), Input.is_action_pressed("aim")):
+			view_model.throw_grenade()
 	if Input.is_action_just_pressed("killstreak"):
 		controller.use_killstreak(self)
 
@@ -318,8 +344,13 @@ func _update_view(delta: float) -> void:
 	_recoil += step.y * 0.55
 	_recoil_yaw += step.x * 0.5
 	rotation.y += step.x
+	_recoil_yaw_applied += step.x
 	_recoil = lerpf(_recoil, 0.0, 1.0 - exp(-8.0 * delta))
 	_recoil_yaw = lerpf(_recoil_yaw, 0.0, 1.0 - exp(-8.0 * delta))
+	# Give the pushed yaw back so the body keeps the aim the player chose.
+	var yaw_unwind := _recoil_yaw_applied * (1.0 - exp(-6.0 * delta))
+	_recoil_yaw_applied -= yaw_unwind
+	rotation.y -= yaw_unwind
 	_aim_punch = _aim_punch.lerp(Vector2.ZERO, 1.0 - exp(-16.0 * delta))
 	var flat := basis.inverse() * velocity
 	_roll = lerpf(_roll, 0.05 if _slide_left > 0.0 else -flat.x * 0.0032 * (0.3 if aiming else 1.0), 1.0 - exp(-8.0 * delta))
@@ -331,9 +362,9 @@ func _update_view(delta: float) -> void:
 	var hip_fov := base_fov + (8.0 if _slide_left > 0.0 else (4.0 if sprinting else 0.0))
 	var blend := smoothstep(0.0, 1.0, view_model.aim_blend)
 	var target_ads_fov := weapon().effective_aim_fov() * Settings.ads_fov_scale if weapon() != null else base_fov * 0.7
-	camera.fov = lerpf(camera.fov, lerpf(hip_fov, target_ads_fov, blend), 1.0 - exp(-26.0 * delta))
-	# A scoped weapon fills the screen with the HUD scope overlay instead.
-	view_model.visible = not is_scoped()
+	_fov_kick = lerpf(_fov_kick, 0.0, 1.0 - exp(-20.0 * delta))
+	camera.fov = lerpf(camera.fov, lerpf(hip_fov, target_ads_fov, blend) + _fov_kick, 1.0 - exp(-26.0 * delta))
+	# The view model visibility is owned by _process, which runs once per frame.
 
 
 func _process(delta: float) -> void:
@@ -346,8 +377,10 @@ func _process(delta: float) -> void:
 		var hip_vm_fov := Settings.viewmodel_fov
 		var ads_vm_fov := weapon().effective_aim_fov() * Settings.ads_fov_scale if weapon() != null else 50.0
 		ads_vm_fov = minf(ads_vm_fov, hip_vm_fov)
-		_vm_fov = lerpf(_vm_fov, lerpf(hip_vm_fov, ads_vm_fov, vm_blend), 1.0 - exp(-24.0 * delta))
-		view_model.set_fov_override(_vm_fov)
+		var next_vm_fov := lerpf(_vm_fov, lerpf(hip_vm_fov, ads_vm_fov, vm_blend), 1.0 - exp(-24.0 * delta))
+		if absf(next_vm_fov - _vm_fov) > 0.01:
+			_vm_fov = next_vm_fov
+			view_model.set_fov_override(_vm_fov)
 	else:
 		_look_input = Vector2.ZERO
 
@@ -383,6 +416,17 @@ func _forward() -> Vector3:
 	return -camera.global_basis.z
 
 
+## Low-health heartbeat: thumps faster as health drops below 30 (togglable in settings).
+func _update_heartbeat(delta: float) -> void:
+	if not Settings.low_health_heartbeat or health > 30.0:
+		_heartbeat_left = 0.0
+		return
+	_heartbeat_left -= delta
+	if _heartbeat_left <= 0.0:
+		_heartbeat_left = lerpf(0.75, 1.15, clampf(health / 30.0, 0.0, 1.0))
+		Sfx.play(&"heartbeat", 1.0, -9.0, &"UI")
+
+
 func _on_shot_fired(data: WeaponData) -> void:
 	var damp := 0.72 if crouching else 1.0
 	var state := weapon()
@@ -390,16 +434,41 @@ func _on_shot_fired(data: WeaponData) -> void:
 	var spray_sway := sin(float(_spray_shots) * 0.85) * 0.35 if _spray_shots > 4 else randf_range(-0.35, 0.35)
 	_recoil_pending += Vector2(spray_sway, 1.15) * deg_to_rad(rec) * damp
 	shake(0.07 + rec * 0.05)
+	# Camera punch: a short FOV kick and roll impulse that follow the weapon class.
+	var aim_now := smoothstep(0.0, 1.0, view_model.aim_blend)
+	var feel := clampf(Settings.camera_shake, 0.0, 1.5) * clampf(Settings.hit_feedback, 0.0, 1.0)
+	_fov_kick += (0.16 + rec * 0.22) * lerpf(1.0, 0.45, aim_now) * feel
+	_roll += randf_range(-1.0, 1.0) * (0.006 + rec * 0.007) * lerpf(1.0, 0.5, aim_now) * feel
 	view_model.fire(data, rec / maxf(data.recoil, 0.01))
+	Game.pulse(8, 0.9)
 	if not is_scoped():
 		var side := (camera.global_basis.x - camera.global_basis.z * 0.45).normalized()
 		controller.effects.eject_casing(view_model.ejector_position(), side, velocity)
+
+
+## A bot bullet passed close by: supersonic crack plus a tiny camera flinch.
+func near_miss() -> void:
+	var now := Time.get_ticks_msec()
+	if now - _last_whiz_ms < 75:
+		return
+	_last_whiz_ms = now
+	Sfx.play(&"whiz", randf_range(0.9, 1.15), -10.0, &"UI")
+	shake(0.035)
+
+
+## Close explosion: screen flash, muffled ear ring and a haptic thump.
+func blast_feedback(strength: float) -> void:
+	var amount := clampf(strength, 0.0, 1.0)
+	blast_near.emit(amount)
+	Sfx.tinnitus(amount)
+	Game.pulse(45, amount)
 
 
 func _on_hurt(amount: float, from: Vector3) -> void:
 	_hurt_from = from
 	Sfx.play(&"hit_flesh", 0.8, -2.0)
 	shake(clampf(amount / 70.0, 0.2, 0.6))
+	Game.pulse(26)
 	# CS2-style aim punch reduced when wearing Kevlar.
 	var punch_scale := 0.45 if perk == Game.Perk.KEVLAR else 1.0
 	_aim_punch += Vector2(randf_range(-0.028, 0.028), randf_range(0.022, 0.048)) * clampf(amount / 30.0, 0.4, 1.5) * punch_scale
@@ -407,3 +476,4 @@ func _on_hurt(amount: float, from: Vector3) -> void:
 
 func _on_landed_hit(headshot: bool, killed: bool) -> void:
 	Sfx.play_hit_confirm(headshot, killed)
+	Game.pulse(30 if killed else (18 if headshot else 12))

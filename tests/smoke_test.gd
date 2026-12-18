@@ -11,8 +11,12 @@ func _ready() -> void:
 	Settings.reset_defaults()
 	seed(12345)
 	_test_settings_and_attachments()
+	_test_agent_and_inventory()
+	_test_map_import()
 	await _test_bsp_map()
 	await _test_rules()
+	await _test_fixes()
+	await _test_hit_feel()
 	for mode in Game.MODE_NAMES.size():
 		await _test_mode(mode as Game.Mode)
 	print("RESULT: %s (%d failures)" % ["PASS" if _failures == 0 else "FAIL", _failures])
@@ -44,9 +48,146 @@ func _test_settings_and_attachments() -> void:
 	_check(Settings.crosshair_t_style, "crosshair T-style preset applies")
 	Settings.apply_graphics_preset(4)
 	_check(Settings.max_fps == 240 and not Settings.shadows_enabled, "240 FPS preset configures budget")
+	Settings.apply_graphics_preset(2)
+	_check(Settings.max_fps == 0 and not Settings.vsync, "graphics preset clears the fps cap")
+	Settings.crosshair_custom_color = Color(1.0, 0.0, 1.0)
+	Settings.set_value(&"crosshair_color_index", -1)
+	_check(Settings.crosshair_color().is_equal_approx(Color(1.0, 0.0, 1.0, Settings.crosshair_alpha)), "custom crosshair colour applies")
+	Settings.set_value(&"grenade_preview_distance", 999.0)
+	_check(Settings.grenade_preview_distance == Settings.GRENADE_PREVIEW_MAX, "preview distance clamps to the maximum")
+	Settings.set_value(&"grenade_preview_distance", 2.0)
+	_check(Settings.grenade_preview_distance == Settings.GRENADE_PREVIEW_MIN, "preview distance clamps to the minimum")
+	Settings.set_value(&"grenade_preview_distance", 33.0)
+	_check(is_equal_approx(Settings.grenade_preview_distance, 33.0), "preview distance accepts a custom value")
+	Settings.reset_keys([&"grenade_preview_distance"])
+	_check(is_equal_approx(Settings.grenade_preview_distance, Settings.GRENADE_PREVIEW_DEFAULT), "per-key reset restores the default")
+	Settings.set_value(&"hud_opacity", 0.05)
+	_check(is_equal_approx(Settings.hud_opacity, 0.35), "HUD opacity clamps to the minimum")
+	Settings.reset_keys([&"hud_opacity"])
+	Settings.set_value(&"hit_stop", 999)
+	_check(Settings.hit_stop == 100, "hit-stop clamps to 100")
+	Settings.set_value(&"hit_stop", -20)
+	_check(Settings.hit_stop == 0, "hit-stop clamps to 0")
+	Settings.set_value(&"hit_stop", 45)
+	Settings.reset_keys([&"hit_stop"])
+	_check(Settings.hit_stop == 100, "per-key reset restores hit-stop")
+	Settings.set_value(&"vibrate_strength", 9.0)
+	_check(is_equal_approx(Settings.vibrate_strength, 1.0) and Settings.vibrate, "vibration strength clamps and defaults on")
+	Settings.reset_keys([&"vibrate_strength"])
+	Settings.set_value(&"vibrate", false)
+	_check(Settings.vibrate == false, "haptics can be turned off from settings")
+	Settings.reset_keys([&"vibrate"])
+	_check(Settings.vibrate, "per-key reset restores haptics")
+	Settings.set_value(&"low_health_heartbeat", false)
+	_check(Settings.low_health_heartbeat == false, "low-health heartbeat can be turned off")
+	Settings.reset_keys([&"low_health_heartbeat"])
+	_check(Settings.low_health_heartbeat, "per-key reset restores heartbeat")
+	Settings.set_value(&"hit_feedback", 9.0)
+	_check(is_equal_approx(Settings.hit_feedback, 1.0), "hit feedback clamps to 1.0")
+	Settings.set_value(&"hit_feedback", -3.0)
+	_check(is_equal_approx(Settings.hit_feedback, 0.0), "hit feedback clamps to 0.0")
+	Settings.set_value(&"hit_feedback", 0.4)
+	Settings.reset_keys([&"hit_feedback"])
+	_check(is_equal_approx(Settings.hit_feedback, 1.0), "per-key reset restores hit feedback")
 	Settings.reset_defaults()
 	var state := WeaponState.new(Game.weapon(&"ranger"), {"optic": &"acog", "barrel": &"muzzle_brake", "rail": &"laser_green", "camo": &"camo_default"}, true)
 	_check(state.max_magazine() > 30 and state.effective_recoil() < Game.weapon(&"ranger").recoil, "extended mag and muzzle brake modify weapon state")
+	_check(Game.weapon(&"sidekick").model_scale >= 1.3 and Game.weapon(&"marshal").model_scale >= 1.3, "pistols use the CS2-style enlarged viewmodel scale")
+	# Shared attachment materials: two gun instances with the same optic reuse one resource.
+	var attach_set := {"optic": &"coyote", "barrel": &"suppressor", "rail": &"laser_green", "camo": &"camo_slate"}
+	var gun_a := WeaponModel.build(Game.weapon(&"ranger"), attach_set)
+	var gun_b := WeaponModel.build(Game.weapon(&"ranger"), attach_set)
+	var optic_a := gun_a.optic_socket.get_child(0) as MeshInstance3D
+	var optic_b := gun_b.optic_socket.get_child(0) as MeshInstance3D
+	var box_a: BoxMesh = null
+	var box_b: BoxMesh = null
+	if optic_a != null:
+		box_a = optic_a.mesh as BoxMesh
+	if optic_b != null:
+		box_b = optic_b.mesh as BoxMesh
+	_check(box_a != null and box_b != null and box_a.material != null and box_a.material == box_b.material, "attachment materials are shared between gun instances")
+	gun_a.free()
+	gun_b.free()
+
+
+func _test_agent_and_inventory() -> void:
+	print("agents & inventory")
+	var first_agent := Game.selected_agent()
+	_check(Game.AGENTS.size() >= 6 and first_agent.id == Game.agent_id and first_agent.callsign != "", "default agent selected (%s)" % first_agent.callsign)
+	Game.set_agent(&"sentinel")
+	_check(Game.selected_agent().callsign == "Sentinel", "agent selection updates the operator")
+	Game.set_agent(&"unknown_agent")
+	_check(Game.selected_agent().id == &"sentinel", "unknown agent id is ignored")
+	Game.set_agent(first_agent.id)
+
+	var original_kit := Game.active_loadout
+	var original_primary := Game.primary
+	var original_secondary := Game.secondary
+	var original_perk := Game.perk
+	var kit1: Dictionary = Game.loadouts[1]
+	var kit1_primary: StringName = kit1["primary"] as StringName
+	var kit1_secondary: StringName = kit1["secondary"] as StringName
+	var kit1_perk: int = int(kit1["perk"])
+	Game.apply_loadout(1)
+	_check(Game.active_loadout == 1 and Game.primary == kit1_primary and Game.secondary == kit1_secondary, "loadout preset applies to the spawn kit")
+	_check(Game.primary != (Game.loadouts[0]["primary"] as StringName) or Game.secondary != (Game.loadouts[0]["secondary"] as StringName), "presets hold different kits")
+	# Edits stay in the active preset when switching away and back.
+	Game.primary = &"wasp"
+	Game.sync_active_loadout()
+	Game.apply_loadout(0)
+	Game.apply_loadout(1)
+	_check(Game.primary == &"wasp", "preset keeps edited weapons")
+	# Restore preset 1 and the original spawn kit.
+	Game.apply_loadout(1)
+	Game.primary = kit1_primary
+	Game.secondary = kit1_secondary
+	Game.perk = kit1_perk as Game.Perk
+	Game.sync_active_loadout()
+	Game.apply_loadout(original_kit)
+	Game.primary = original_primary
+	Game.secondary = original_secondary
+	Game.perk = original_perk
+	Game.sync_active_loadout()
+	Game.apply_loadout(original_kit)
+	_check(Game.active_loadout == original_kit and Game.primary == original_primary, "loadout restore works")
+
+
+func _test_map_import() -> void:
+	print("map import")
+	var source_bytes := FileAccess.get_file_as_bytes("res://assets/maps/css_killhouse.bsp")
+	_check(source_bytes.size() > 1036, "bundled bsp readable for import test")
+	var temp_src := "user://_smoke_map_pick.tmp"
+	var bad_src := "user://_smoke_map_bad.tmp"
+	var dest := "user://maps/_smoke_map_pick.bsp"
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(dest))
+	var src_file := FileAccess.open(temp_src, FileAccess.WRITE)
+	if src_file != null:
+		src_file.store_buffer(source_bytes)
+		src_file.close()
+	# A file:// style selection from outside the library is copied into user://maps.
+	var result := Game.import_bsp("file://" + ProjectSettings.globalize_path(temp_src))
+	_check(result.get("ok", false) and str(result.get("id", "")) == dest and FileAccess.file_exists(dest), "picked bsp is copied into the map library")
+	_check(Game.list_maps().any(func(m: Dictionary) -> bool: return (m.id as String) == dest), "imported map appears in Game.list_maps()")
+	var again := Game.import_bsp(temp_src)
+	_check(again.get("ok", false) and again.get("replaced", false) and str(again.get("id", "")) == dest, "re-importing replaces the same library file")
+	var self_import := Game.import_bsp(dest)
+	_check(self_import.get("ok", false) and self_import.get("already", false), "map already in the library is recognised")
+	var bad_file := FileAccess.open(bad_src, FileAccess.WRITE)
+	if bad_file != null:
+		var junk := PackedByteArray()
+		junk.resize(2048)
+		bad_file.store_buffer(junk)
+		bad_file.close()
+	var bad := Game.import_bsp(bad_src)
+	_check(not (bad.get("ok", true) as bool) and str(bad.get("error", "")).contains("VBSP"), "non-VBSP file is rejected (%s)" % str(bad.get("error", "")))
+	_check(not FileAccess.file_exists("user://maps/_smoke_map_bad.bsp"), "rejected file leaves no map behind")
+	var missing := Game.import_bsp("user://does_not_exist_12345.bsp")
+	_check(not (missing.get("ok", true) as bool) and not str(missing.get("error", "")).is_empty(), "missing file reports an error")
+	for path in [temp_src, bad_src, dest]:
+		var abs_path := ProjectSettings.globalize_path(path)
+		if FileAccess.file_exists(abs_path):
+			DirAccess.remove_absolute(abs_path)
+	_check(not Game.list_maps().any(func(m: Dictionary) -> bool: return (m.id as String) == dest), "removed map disappears from the list")
 
 
 func _test_bsp_map() -> void:
@@ -89,6 +230,10 @@ func _test_rules() -> void:
 	_check(controller.is_live(), "match goes live")
 	_check(player.is_on_floor(), "player stands on the floor")
 	_check(bot.team == 1 and player.is_enemy(bot), "teams are opposed")
+	# Clear lane: the slide check must not depend on where the random spawn put the player.
+	player.global_transform = Transform3D(Basis.IDENTITY, Vector3(-8, 0.05, -24.5))
+	bot.global_transform = Transform3D(Basis.IDENTITY, Vector3(8, 0.05, 8.0))
+	await _frames(3)
 	Input.action_press("move_forward")
 	Input.action_press("sprint")
 	await _frames(30)
@@ -190,5 +335,186 @@ func _test_mode(mode: Game.Mode) -> void:
 		_check(controller.standings()[0].gun_level >= 2, "gun ladder advances")
 	var out := controller.combatants.filter(func(c: Combatant) -> bool: return c.global_position.y < -1.0 or absf(c.global_position.x) > 30.0 or absf(c.global_position.z) > 30.0)
 	_check(out.is_empty(), "nobody left the map")
+	controller.free()
+	await _frames(2)
+
+
+## Regression checks for the fixes of the 18 December round.
+func _test_fixes() -> void:
+	print("fixes")
+	var controller := _start(Game.Mode.TEAM_DEATHMATCH, 1)
+	await _frames(200)
+	var player := controller.player
+	var bot := controller.combatants[1] as Bot
+	bot.set_physics_process(false)
+	bot.perk = Game.Perk.NONE
+
+	# The pushed recoil yaw is given back.
+	var yaw_before := player.rotation.y
+	player._on_shot_fired(Game.weapon(&"ranger"))
+	await _frames(180)
+	_check(absf(player.rotation.y - yaw_before) < 0.02, "recoil yaw unwinds (%.4f rad)" % absf(player.rotation.y - yaw_before))
+
+	# A shot above the skull is not a headshot.
+	if is_instance_valid(bot.rig):
+		var head := bot.rig.global_position + Vector3.UP * 1.7
+		var zone := bot.rig.hit_zone_for_point(head + Vector3.UP * 0.7)
+		_check(zone != &"head", "a shot above the skull is not a headshot (%s)" % zone)
+
+	# Scavenger doubles the reserve once, also for a picked up weapon.
+	player.perk = Game.Perk.SCAVENGER
+	player.set_loadout(Game.weapons_in_slot(WeaponData.Slot.PRIMARY))
+	var carried := player.weapon()
+	_check(carried.reserve == carried.data.reserve * 2 and carried.reserve_bonus, "scavenger doubles the reserve")
+	var reserve_before := carried.reserve
+	var pickup := DroppedWeapon.create(carried, Transform3D.IDENTITY, Vector3.ZERO)
+	player.equip_dropped_weapon(pickup)
+	_check(player.weapon().reserve == reserve_before, "a picked up weapon keeps the reserve bonus (%d)" % player.weapon().reserve)
+	player.perk = Game.Perk.NONE
+
+	# Payback fires when the same victim is taken down again.
+	var rewards: Array[String] = []
+	controller.reward.connect(func(text: String, _points: int) -> void: rewards.append(text))
+	bot.protected_until = 0.0
+	bot.health = 1.0
+	bot.take_damage(50.0, player, false, "Test", Vector3.ZERO)
+	await _frames(200)
+	bot.protected_until = 0.0
+	bot.health = 1.0
+	bot.take_damage(50.0, player, false, "Test", Vector3.ZERO)
+	_check(rewards.has("PAYBACK"), "payback for the same victim twice %s" % str(rewards))
+
+	# Auto reload starts when the last round leaves the magazine.
+	var auto_state := player.weapon()
+	auto_state.refill()
+	auto_state.ammo = 1
+	auto_state.cooldown = 0.0
+	Settings.auto_reload = true
+	_check(player.try_fire(player.eye_position(), Vector3.UP, false) and auto_state.ammo == 0 and auto_state.is_reloading(), "auto reload starts when the magazine runs dry")
+	auto_state.cancel_reload()
+	player.view_model.cancel_reload()
+
+	# Grenade preview simulation: the full arc lands, the distance limit cuts it.
+	var space := player.get_world_3d().direct_space_state
+	var sim_origin := player.eye_position() + Vector3.UP * 6.0
+	var throw_dir := Vector3(0.0, 0.25, -1.0).normalized()
+	var full := Grenade.simulate(space, sim_origin, Grenade.launch(throw_dir, Vector3.ZERO, false), 200.0)
+	var full_pts: PackedVector3Array = full.points
+	_check(not (full.limited as bool) and full_pts.size() > 2, "grenade preview simulates the full arc (%d points)" % full_pts.size())
+	var short := Grenade.simulate(space, sim_origin, Grenade.launch(throw_dir, Vector3.ZERO, false), 4.0)
+	var short_pts: PackedVector3Array = short.points
+	_check(short.limited and short_pts.size() < full_pts.size() and short_pts[short_pts.size() - 1].distance_to(sim_origin) <= 4.1, "preview distance cuts the arc at the limit")
+	_check(Grenade.launch(throw_dir, Vector3.ZERO, true).length() < Grenade.launch(throw_dir, Vector3.ZERO, false).length(), "lob throw is shorter than the full throw")
+
+	# Hold-to-preview: the grenade leaves only when the button is released.
+	player.grenades = 2
+	player.weapon().cancel_reload()
+	Input.action_press("grenade")
+	await _frames(3)
+	_check(player.holding_grenade and player.grenades == 2, "holding the grenade button previews without throwing")
+	Input.action_release("grenade")
+	await _frames(3)
+	_check(not player.holding_grenade and player.grenades == 1, "releasing throws the grenade (%d left)" % player.grenades)
+	controller.free()
+	await _frames(2)
+
+
+## Hit-feel checks: FOV kick, hitmarker states, shotgun popup aggregation and hit-stop guard.
+func _test_hit_feel() -> void:
+	print("hit feel")
+	Settings.reset_defaults()
+	var controller := _start(Game.Mode.TEAM_DEATHMATCH, 1)
+	await _frames(200)
+	var player := controller.player
+	var bot := controller.combatants[1] as Bot
+	bot.set_physics_process(false)
+	bot.perk = Game.Perk.NONE
+	player.global_transform = Transform3D(Basis.IDENTITY, Vector3(-8, 0.05, -24.5))
+	bot.global_transform = Transform3D(Basis.IDENTITY, Vector3(-8, 0.05, -27.2))
+	bot.protected_until = 0.0
+	await _frames(4)
+	if is_instance_valid(bot.rig):
+		var wound := bot.rig.wound_position(&"chest")
+		_check(wound.distance_to(bot.global_position) < 3.0, "wound position resolves near the bot (%.2f m)" % wound.distance_to(bot.global_position))
+
+	# Firing punches the camera FOV, then it settles back.
+	var kick_before := player._fov_kick
+	player._on_shot_fired(Game.weapon(&"ranger"))
+	_check(player._fov_kick > kick_before + 0.1, "firing kicks the camera FOV (%.2f)" % player._fov_kick)
+	await _frames(50)
+	_check(absf(player._fov_kick) < 0.05, "FOV kick settles back (%.3f)" % player._fov_kick)
+	# Hit feedback intensity 0 removes the camera kick.
+	Settings.hit_feedback = 0.0
+	player._fov_kick = 0.0
+	player._on_shot_fired(Game.weapon(&"ranger"))
+	_check(is_zero_approx(player._fov_kick), "zero hit feedback disables the FOV kick")
+	Settings.hit_feedback = 1.0
+	player._fov_kick = 0.0
+
+	# Inspect pose: key is mapped, the action starts the pose, firing cancels it.
+	_check(InputMap.has_action("inspect"), "inspect key is mapped")
+	Input.action_press("inspect")
+	await _frames(2)
+	Input.action_release("inspect")
+	_check(player.view_model._inspect_left > 0.0, "inspect action starts the weapon pose")
+	player.view_model._inspect_left = 0.0
+
+	# Hitmarker states: body short, headshot diamond, kill ring and linger.
+	Settings.hardcore_mode = false
+	Settings.show_hitmarker = true
+	var overlay := HudOverlay.new()
+	overlay.show_hitmarker(false, false)
+	_check(is_equal_approx(overlay._hit_left, 0.22) and not overlay._hit_is_kill and not overlay._hit_is_headshot, "body hitmarker is short")
+	overlay.show_hitmarker(true, false)
+	_check(is_equal_approx(overlay._hit_left, 0.28) and overlay._hit_is_headshot and not overlay._hit_is_kill, "headshot hitmarker shows the diamond flag")
+	overlay.show_hitmarker(true, true)
+	_check(is_equal_approx(overlay._hit_left, 0.55) and is_equal_approx(overlay._hit_ring_left, 0.45) and overlay._hit_is_kill, "kill hitmarker arms the ring and linger")
+	overlay.show_blast(0.8)
+	_check(is_equal_approx(overlay._blast_flash, 0.8), "blast feedback arms the screen flash")
+	overlay.show_score_popup("ENEMY DOWN", 100)
+	overlay.show_score_popup("NO POINTS", 0)
+	_check(overlay._score_pops.size() == 1 and (overlay._score_pops[0]["text"] as String).begins_with("+100"), "score popup queues positive rewards only")
+	overlay.free()
+	player.blast_feedback(0.5)
+	_check(Sfx._lowpass_idx >= 0 and Sfx._ring_left > 0.0, "explosion tinnitus low-pass engages")
+
+	# Low-health heartbeat: starts under 30 HP, stops when the setting is off.
+	_check(Sfx._streams.has(&"heartbeat"), "heartbeat audio stream built")
+	Settings.low_health_heartbeat = true
+	player.health = 20.0
+	player._heartbeat_left = 0.0
+	player._update_heartbeat(0.05)
+	_check(player._heartbeat_left > 0.7, "low-health heartbeat timer starts under 30 HP")
+	Settings.low_health_heartbeat = false
+	player._update_heartbeat(0.05)
+	_check(player._heartbeat_left == 0.0, "heartbeat stops when disabled in settings")
+	Settings.low_health_heartbeat = true
+	player.health = 100.0
+
+	# Multi-pellet weapons emit a single combined damage popup.
+	var popups: Array = []
+	var collect := func(amount: float, _pos: Vector3, headshot: bool, killed: bool) -> void:
+		popups.append({"amount": amount, "headshot": headshot, "killed": killed})
+	var kill_events: Array = []
+	controller.player_killed.connect(func(_victim: Combatant, _headshot: bool, weapon_name: String) -> void:
+		kill_events.append(weapon_name))
+	player.damage_dealt.connect(collect)
+	player.set_loadout([Game.weapon(&"breacher")])
+	player.weapon().refill()
+	bot.alive = true
+	bot.health = 100.0
+	bot.protected_until = 0.0
+	var aim_dir := (bot.chest_position() - player.eye_position()).normalized()
+	var fired := player.try_fire(player.eye_position(), aim_dir, true)
+	await _frames(2)
+	_check(fired and popups.size() == 1 and float(popups[0]["amount"]) > 0.0, "shotgun pellets aggregate into one damage popup %s" % str(popups))
+	_check(kill_events.size() == 1 and str(kill_events[0]) == Game.weapon(&"breacher").display_name, "kill banner event carries the weapon name %s" % str(kill_events))
+	var smoke_pool: Array = controller.effects._pools.get(&"muzzle_smoke", []) as Array
+	_check(not smoke_pool.is_empty() and smoke_pool.any(func(b: CPUParticles3D) -> bool: return b.emitting), "unsuppressed shot emits pooled muzzle smoke")
+	player.damage_dealt.disconnect(collect)
+
+	# Headless runs must never slow the simulation down.
+	controller._trigger_hit_stop(80)
+	_check(controller._hit_stop_until_ms == 0 and is_equal_approx(Engine.time_scale, 1.0), "headless hit-stop keeps time scale at 1")
 	controller.free()
 	await _frames(2)

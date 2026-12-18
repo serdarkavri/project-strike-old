@@ -174,8 +174,11 @@ func _test_sounds() -> void:
 func _test_cleanup() -> void:
 	print("cleanup")
 	Game.map_id = "depot"
-	var counts: Array[int] = []
-	for i in 4:
+	# Node counts are stable; the object count is not, because audio playbacks
+	# are still fading out when the scene is freed.
+	var baseline_nodes := int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT))
+	var baseline_orphans := int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT))
+	for i in 3:
 		Game.mode = Game.Mode.FREE_FOR_ALL
 		Game.bot_count = 5
 		var controller: MatchController = load(Game.MATCH_SCENE).instantiate()
@@ -185,5 +188,7 @@ func _test_cleanup() -> void:
 		Sfx.stop_all()
 		await get_tree().create_timer(0.06, false).timeout
 		await _frames(10)
-		counts.append(int(Performance.get_monitor(Performance.OBJECT_COUNT)))
-	_check(counts[3] - counts[1] < 40, "matches do not leak objects %s" % [counts])
+	var nodes_after := int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT))
+	var orphans_after := int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT))
+	_check(nodes_after <= baseline_nodes + 4, "matches leave no nodes behind [%d -> %d]" % [baseline_nodes, nodes_after])
+	_check(orphans_after <= baseline_orphans + 2, "matches leave no orphan nodes [%d -> %d]" % [baseline_orphans, orphans_after])

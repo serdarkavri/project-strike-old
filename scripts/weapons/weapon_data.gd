@@ -61,7 +61,7 @@ enum Reload { MAGAZINE, SHELLS, CYLINDER }
 
 
 func seconds_per_shot() -> float:
-	return 60.0 / rounds_per_minute
+	return 60.0 / maxf(rounds_per_minute, 1.0)
 
 
 func is_pistol() -> bool:

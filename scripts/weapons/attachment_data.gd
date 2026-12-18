@@ -89,7 +89,10 @@ static func catalog() -> Dictionary[StringName, AttachmentData]:
 static func find(id: StringName, slot_fallback: Slot = Slot.OPTIC) -> AttachmentData:
 	var table := catalog()
 	if table.has(id):
-		return table[id]
+		var item: AttachmentData = table[id]
+		# A wrong slot attachment is ignored instead of silently used.
+		if item.slot == slot_fallback:
+			return item
 	for item: AttachmentData in table.values():
 		if item.slot == slot_fallback:
 			return item

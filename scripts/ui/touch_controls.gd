@@ -33,7 +33,8 @@ var _aim_locked := false
 
 
 func _ready() -> void:
-	process_mode = Node.PROCESS_MODE_PAUSABLE
+	# Always active so the pause button can un-pause a paused match.
+	process_mode = Node.PROCESS_MODE_ALWAYS
 	visibility_changed.connect(_release_all)
 
 
@@ -56,6 +57,8 @@ func _input(event: InputEvent) -> void:
 			_touch_up(event.index)
 		queue_redraw()
 	elif event is InputEventScreenDrag:
+		if get_tree().paused:
+			return
 		if event.index == _stick_finger:
 			_stick_at = event.position
 			_update_stick()
@@ -76,13 +79,21 @@ func _process(_delta: float) -> void:
 func _touch_down(finger: int, at: Vector2) -> void:
 	var action := _button_at(at)
 	if action != "":
+		if get_tree().paused and action != "pause":
+			# Only the pause button works while the match is paused.
+			return
 		_button_fingers[finger] = action
 		if action == "aim":
-			_set_aim(not _aim_locked)
+			if Settings.toggle_ads:
+				_set_aim(not _aim_locked)
+			else:
+				Input.action_press("aim")
 		else:
 			Input.action_press(action)
 		if action == "fire":
 			_look_fingers[finger] = true
+	elif get_tree().paused:
+		return
 	elif at.x < size.x * 0.45 and _stick_finger == -1:
 		_stick_finger = finger
 		_stick_origin = at
@@ -100,7 +111,9 @@ func _touch_up(finger: int) -> void:
 	if _button_fingers.has(finger):
 		var action := _button_fingers[finger]
 		_button_fingers.erase(finger)
-		if action != "aim" and not _button_fingers.values().has(action):
+		if action == "aim" and not Settings.toggle_ads:
+			Input.action_release("aim")
+		elif action != "aim" and not _button_fingers.values().has(action):
 			Input.action_release(action)
 
 
@@ -126,6 +139,8 @@ func _release_all() -> void:
 	_stick_finger = -1
 	if _aim_locked:
 		_set_aim(false)
+	elif not Settings.toggle_ads:
+		Input.action_release("aim")
 	if is_instance_valid(player):
 		player.touch_move = Vector2.ZERO
 
@@ -138,12 +153,20 @@ func _is_button_visible(action: String) -> bool:
 
 func _button_at(at: Vector2) -> String:
 	var scale_f := Settings.touch_button_scale
+	var best := ""
+	var best_distance := INF
 	for action: String in BUTTONS:
 		if not _is_button_visible(action):
 			continue
-		if at.distance_to(_button_centre(action)) <= BUTTONS[action][2] * scale_f * 1.12:
-			return action
-	return ""
+		var distance := at.distance_to(_button_centre(action))
+		var radius: float = BUTTONS[action][2] * scale_f
+		if distance > radius:
+			continue
+		# The closest button wins, so scaled buttons do not steal each other's touches.
+		if distance < best_distance:
+			best_distance = distance
+			best = action
+	return best
 
 
 func _button_centre(action: String) -> Vector2:

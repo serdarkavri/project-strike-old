@@ -70,7 +70,7 @@ func _physics_process(delta: float) -> void:
 	if not alive:
 		rig.update_motion(Vector3.ZERO, 0.0, false, true, delta)
 		return
-	if controller.is_live():
+	if controller != null and controller.is_live():
 		_think_left -= delta
 		if _think_left <= 0.0:
 			_think_left = randf_range(0.15, 0.3)
@@ -199,7 +199,7 @@ func _has_line_of_fire() -> bool:
 
 func _move(delta: float) -> void:
 	var wish := Vector3.ZERO
-	if controller.is_live():
+	if controller != null and controller.is_live():
 		if not agent.is_navigation_finished():
 			wish = agent.get_next_path_position() - global_position
 			wish.y = 0.0
@@ -232,6 +232,13 @@ func _move(delta: float) -> void:
 
 func _die(killer: Combatant, headshot: bool, weapon_name: String) -> void:
 	var carry := velocity
+	# Extra death spray at the wound, pointing back along the hit direction.
+	var fx := _effects()
+	if fx != null and rig != null:
+		var wound := rig.wound_position(_last_hit_zone)
+		var away := _hurt_from - wound
+		var dir := away.normalized() if away.length_squared() > 0.0001 else Vector3.UP
+		fx.blood(wound, dir, true)
 	super(killer, headshot, weapon_name)
 	rig.die(_hurt_from, _last_hit_impulse, _last_hit_zone, carry)
 

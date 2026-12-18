@@ -8,6 +8,8 @@ var mods: Dictionary = {}
 var extended_mag := false
 var ammo := 0
 var reserve := 0
+## True when a perk already doubled the reserve, so it is not doubled twice.
+var reserve_bonus := false
 var cooldown := 0.0
 var reload_left := 0.0
 
@@ -50,7 +52,7 @@ func consume_shot(fire_rate_mult: float = 1.0) -> void:
 func start_reload(speed := 1.0) -> bool:
 	if is_reloading() or ammo >= max_magazine() or reserve <= 0:
 		return false
-	reload_left = data.reload_time / speed
+	reload_left = data.reload_time / maxf(speed, 0.1)
 	return true
 
 

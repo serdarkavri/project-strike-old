@@ -39,15 +39,9 @@ window/handheld/orientation=4
 3d_physics/layer_4="ragdoll"
 3d_physics/layer_5="pickups"
 
-[physics]
-
-common/physics_ticks_per_second=60
-common/physics_interpolation=false
-
 [rendering]
 
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
 textures/vram_compression/import_etc2_astc=true
-lights_and_shadows/directional_shadow/size.mobile=2048
 anti_aliasing/quality/msaa_3d=1
