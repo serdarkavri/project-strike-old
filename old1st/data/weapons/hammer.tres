@@ -1,0 +1,34 @@
+[gd_resource type="Resource" script_class="WeaponData" load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/weapons/weapon_data.gd" id="1"]
+[ext_resource type="PackedScene" path="res://assets/weapons/hammer.glb" id="2"]
+
+[resource]
+script = ExtResource("1")
+id = &"hammer"
+display_name = "Hammer 762"
+slot = 0
+automatic = true
+damage = 33.0
+headshot_multiplier = 1.6
+pellets = 1
+rounds_per_minute = 580.0
+magazine = 30
+reserve = 90
+reload_time = 2.4
+hip_spread = 2.8
+aim_spread = 0.3
+recoil = 0.95
+max_range = 90.0
+aim_fov = 50.0
+move_multiplier = 0.97
+has_scope = false
+model = ExtResource("2")
+shot_sounds = 3
+reload_sound = &"reload_rifle"
+grip = Vector2(0.2625, -0.0095)
+support = Vector2(0.56, 0.053)
+magazine_point = Vector2(0.45, -0.04)
+ejector = Vector2(0.4, 0.1)
+sight_height = 0.128
+muzzle = Vector2(0.88, 0.08)

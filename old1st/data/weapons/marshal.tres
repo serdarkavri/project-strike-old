@@ -1,0 +1,38 @@
+[gd_resource type="Resource" script_class="WeaponData" load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/weapons/weapon_data.gd" id="1"]
+[ext_resource type="PackedScene" path="res://assets/weapons/marshal.glb" id="2"]
+
+[resource]
+script = ExtResource("1")
+id = &"marshal"
+display_name = "Marshal .44"
+slot = 1
+automatic = false
+damage = 55.0
+headshot_multiplier = 1.8
+pellets = 1
+rounds_per_minute = 160.0
+magazine = 6
+reserve = 36
+reload_time = 2.5
+hip_spread = 2.2
+aim_spread = 0.3
+recoil = 2.4
+max_range = 60.0
+aim_fov = 58.0
+move_multiplier = 1.08
+has_scope = false
+model = ExtResource("2")
+shot_sounds = 2
+reload_sound = &"reload_pistol"
+support = Vector2(0.042, -0.03)
+magazine_point = Vector2(0.121, 0.02)
+ejector = Vector2(0.121, 0.04)
+sight_height = 0.0655
+muzzle = Vector2(0.29, 0.046)
+reload_style = 2
+aim_distance = 0.4
+grip = Vector2(0.034, -0.036)
+arms_drop = 0.16
+sight_side = 0.0145
