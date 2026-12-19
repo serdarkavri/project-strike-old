@@ -280,7 +280,7 @@ func _create_combatants() -> void:
 		bot.display_name = BOT_NAMES[i % BOT_NAMES.size()]
 		bot.perk = (randi() % Game.PERK_NAMES.size()) as Game.Perk
 		_register(bot, (i + 1) % 2 if Game.is_team_mode() else -1)
-		bot.set_body_color(Color.WHITE)
+		bot.set_body_color(Color(0.62, 0.66, 0.54) if bot.team != 1 else Color(0.76, 0.68, 0.56))
 
 
 func _register(combatant: Combatant, team: int) -> void:

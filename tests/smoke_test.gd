@@ -11,6 +11,7 @@ func _ready() -> void:
 	Settings.reset_defaults()
 	seed(12345)
 	_test_settings_and_attachments()
+	_test_old1st_settings()
 	_test_agent_and_inventory()
 	_test_map_import()
 	await _test_bsp_map()
@@ -108,6 +109,24 @@ func _test_settings_and_attachments() -> void:
 	_check(box_a != null and box_b != null and box_a.material != null and box_a.material == box_b.material, "attachment materials are shared between gun instances")
 	gun_a.free()
 	gun_b.free()
+
+
+## Gameplay tuning carried over from the preserved old1st project.
+func _test_old1st_settings() -> void:
+	print("old1st settings")
+	Settings.reset_defaults()
+	_check(is_equal_approx(Player.WALK_SPEED, 5.0) and is_equal_approx(Player.SPRINT_SPEED, 7.6) and
+		is_equal_approx(Player.CROUCH_SPEED, 2.6) and is_equal_approx(Player.SLIDE_SPEED, 10.5),
+		"old1st movement speeds (walk 5.0, sprint 7.6, crouch 2.6, slide 10.5)")
+	_check(is_equal_approx(Player.JUMP_VELOCITY, 7.0) and is_equal_approx(Player.GROUND_ACCEL, 55.0) and
+		is_equal_approx(Player.AIR_ACCEL, 14.0) and is_equal_approx(Combatant.GRAVITY, 20.0),
+		"old1st jump and acceleration tuning (jump 7.0, gravity 20, air 14)")
+	_check(ViewModel.HIP_PISTOL.is_equal_approx(Vector3(0.08, -0.165, -0.36)), "old1st pistol arm hold")
+	_check(is_equal_approx(Game.weapon(&"sidekick").aim_distance, 0.4) and
+		is_equal_approx(Game.weapon(&"marshal").aim_distance, 0.4), "old1st pistol aim distance (0.4 m)")
+	_check(is_equal_approx(Settings.ads_sensitivity, 1.0) and is_equal_approx(Settings.master_volume, 0.8),
+		"old1st ADS sensitivity and master volume defaults")
+	_check(not Settings.auto_reload, "old1st manual reload default (auto reload off)")
 
 
 func _test_agent_and_inventory() -> void:

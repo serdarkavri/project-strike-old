@@ -7,9 +7,8 @@ const ARMS := preload("res://assets/characters/arms.glb")
 const KNIFE := preload("res://assets/weapons/knife.glb")
 const GRENADE := preload("res://assets/weapons/grenade.glb")
 const HIP := Vector3(0.085, -0.19, -0.19)
-## CS2-style pistol hold: close to the camera, lower right, enlarged 1.36x in the .tres data.
-const HIP_PISTOL := Vector3(0.095, -0.152, -0.255)
-const PISTOL_HIP_YAW := 2.0
+## old1st first-person pistol hold: lower right, further from the camera.
+const HIP_PISTOL := Vector3(0.08, -0.165, -0.36)
 const SWAP_TIME := 0.38
 const MELEE_TIME := 0.45
 const THROW_TIME := 0.5
@@ -108,28 +107,12 @@ func fire(data: WeaponData, recoil_scale := 1.0) -> void:
 	_inspect_left = 0.0
 	var strength := data.recoil * recoil_scale
 	var damp := lerpf(1.0, 0.55, aim_blend)
-	var profile := _kick_profile(data)
-	_offset_speed += Vector3(randf_range(-0.12, 0.12), 0.1, 1.05 + strength * 0.5) * damp * profile.x
-	_tilt_speed += Vector3(1.5 + strength * 1.6, randf_range(-0.8, 0.8), randf_range(-1.6, 1.6)) * damp * profile.y
+	_offset_speed += Vector3(randf_range(-0.12, 0.12), 0.1, 1.05 + strength * 0.5) * damp
+	_tilt_speed += Vector3(1.5 + strength * 1.6, randf_range(-0.8, 0.8), randf_range(-1.6, 1.6)) * damp
 	if is_instance_valid(gun):
 		gun.fire_flash(true)
 	if data.pump_action:
 		_pump_left = PUMP_TIME
-
-
-## Per-weapon-class viewmodel kick: x scales position throw, y scales rotation snap.
-func _kick_profile(data: WeaponData) -> Vector2:
-	var pos_scale := clampf(0.85 + data.recoil * 0.22, 0.8, 1.9)
-	var rot_scale := clampf(0.8 + data.recoil * 0.35, 0.8, 2.3)
-	if data.pellets > 1:
-		pos_scale *= 1.35
-		rot_scale *= 1.35
-	elif data.has_scope:
-		rot_scale *= 1.15
-	elif data.is_pistol():
-		pos_scale *= 0.9
-		rot_scale *= 1.15
-	return Vector2(pos_scale, rot_scale)
 
 
 ## `empty` plays the longer version that also closes the bolt.
@@ -185,19 +168,19 @@ func update(delta: float, look: Vector2, speed: float, aiming: bool, sprinting: 
 	if not is_instance_valid(gun):
 		return
 	var busy := _reload_left > 0.0 or _swap_left > 0.0
-	var ads_rate := 8.5 * _ads_speed
+	var ads_rate := 6.5 * _ads_speed
 	if aiming and not busy:
 		aim_blend = move_toward(aim_blend, 1.0, delta * ads_rate)
 	else:
-		aim_blend = move_toward(aim_blend, 0.0, delta * 7.5)
+		aim_blend = move_toward(aim_blend, 0.0, delta * 6.5)
 	_sprint_blend = move_toward(_sprint_blend, 1.0 if sprinting and not busy else 0.0, delta * 5.0)
 	var aim := smoothstep(0.0, 1.0, aim_blend)
 	_step_springs(delta)
 	_sway = _sway.lerp((look / maxf(delta, 0.001) * 0.012).limit_length(0.06), 1.0 - exp(-10.0 * delta))
 	if on_floor:
 		_bob += speed * delta * 1.75
-	# Suppress bobbing by 80% during ADS (gd.html) and apply Settings.viewmodel_bob.
-	var stride := minf(speed / 5.0, 1.5) * (1.0 - aim * 0.80) * Settings.viewmodel_bob
+	# Suppress bobbing by 88% during ADS (old1st) and apply Settings.viewmodel_bob.
+	var stride := minf(speed / 5.0, 1.5) * (1.0 - aim * 0.88) * Settings.viewmodel_bob
 	var breathe := Time.get_ticks_msec() * 0.0014
 	var bob := Vector3(cos(_bob) * 0.011, -absf(sin(_bob)) * 0.013, 0) * stride \
 			+ Vector3(0, sin(breathe) * 0.0016, 0) * (1.0 - aim * 0.7) * Settings.viewmodel_bob
@@ -208,8 +191,7 @@ func update(delta: float, look: Vector2, speed: float, aiming: bool, sprinting: 
 	var ads_basis := Basis(Vector3.RIGHT, deg_to_rad(gun.data.aim_pitch_deg))
 	var sights := Vector3(0.0, 0.0, -gun.data.aim_distance) - ads_basis * gun.sight_point
 	var at := hip.lerp(sights, aim)
-	var hip_yaw := PISTOL_HIP_YAW if pistol else 1.5
-	var turn := Vector3(deg_to_rad(gun.data.aim_pitch_deg) * aim, deg_to_rad(hip_yaw) * (1.0 - aim), 0.0)
+	var turn := Vector3(deg_to_rad(gun.data.aim_pitch_deg) * aim, deg_to_rad(1.5) * (1.0 - aim), 0.0)
 	_arms.transform = Transform3D(Basis.IDENTITY, custom_hip * 0.45 * (1.0 - aim)) * ArmIK.HANDS.arms_root.translated(Vector3(0, -gun.data.arms_drop, 0))
 	at += bob + _offset + Vector3(_sway.x, -_sway.y, 0) * (0.5 - aim * 0.4)
 	turn += _tilt + Vector3(_sway.y * -1.0, _sway.x * 1.1, _sway.x * 1.6 + cos(_bob) * 0.012 * stride) * (1.0 - aim * 0.75)

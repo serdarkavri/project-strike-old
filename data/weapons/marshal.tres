@@ -30,6 +30,6 @@ sight_height = 0.0655
 sight_side = 0.0145
 muzzle = Vector2(0.29, 0.046)
 reload_style = 2
-aim_distance = 0.34
+aim_distance = 0.4
 arms_drop = 0.16
 reload_sound = &"reload_pistol"

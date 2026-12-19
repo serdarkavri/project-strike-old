@@ -71,7 +71,7 @@ var ragdoll_enabled := true
 var fog_enabled := true
 
 # Audio
-var master_volume := 0.85
+var master_volume := 0.8
 var sfx_volume := 0.9
 var ui_volume := 0.8
 var hit_sound_style := 0
@@ -79,7 +79,7 @@ var reverb_enabled := true
 
 # Controls
 var sensitivity := 1.0
-var ads_sensitivity := 0.75
+var ads_sensitivity := 1.0
 var invert_y := false
 var toggle_ads := false
 var toggle_crouch := true
@@ -98,7 +98,7 @@ var show_damage_numbers := true
 var hud_scale := 1.0
 var hud_opacity := 1.0
 var hardcore_mode := false
-var auto_reload := true
+var auto_reload := false
 var show_hitmarker := true
 ## Impact feel: kill hit-stop intensity (0..100), touch vibration toggle and strength.
 var hit_stop := 100
@@ -388,13 +388,13 @@ func reset_defaults() -> void:
 	decals_enabled = true
 	ragdoll_enabled = true
 	fog_enabled = true
-	master_volume = 0.85
+	master_volume = 0.8
 	sfx_volume = 0.9
 	ui_volume = 0.8
 	hit_sound_style = 0
 	reverb_enabled = true
 	sensitivity = 1.0
-	ads_sensitivity = 0.75
+	ads_sensitivity = 1.0
 	invert_y = false
 	toggle_ads = false
 	toggle_crouch = true
@@ -411,7 +411,7 @@ func reset_defaults() -> void:
 	hud_scale = 1.0
 	hud_opacity = 1.0
 	hardcore_mode = false
-	auto_reload = true
+	auto_reload = false
 	show_hitmarker = true
 	hit_stop = 100
 	vibrate = true

@@ -119,7 +119,7 @@ var sensitivity := 1.0:
 		return Settings.sensitivity
 	set(value):
 		Settings.sensitivity = value
-var volume := 0.85:
+var volume := 0.8:
 	get:
 		return Settings.master_volume
 	set(value):

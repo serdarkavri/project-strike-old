@@ -69,8 +69,6 @@ var _bleed_timer := 0.0
 var _was_bleeding := false
 var _was_regenerating := false
 var _tag_left := 0.0
-var _spray_shots := 0
-var _spray_decay := 0.0
 var _melee_ready_at := 0.0
 var _grenade_ready_at := 0.0
 var _trigger_held := false
@@ -104,8 +102,6 @@ func spawn_at(point: Transform3D, loadout: Array[WeaponData], attach_maps: Array
 	haste_left = 0.0
 	super_soldier_left = 0.0
 	_tag_left = 0.0
-	_spray_shots = 0
-	_spray_decay = 0.0
 	_last_hit_impulse = Vector3.ZERO
 	_last_hit_zone = &"chest"
 	_wound_local = Vector3(0, 1.0, 0)
@@ -258,11 +254,6 @@ func tick(delta: float, trigger_held: bool) -> void:
 	haste_left = maxf(haste_left - delta, 0.0)
 	super_soldier_left = maxf(super_soldier_left - delta, 0.0)
 	_tag_left = maxf(_tag_left - delta, 0.0)
-	if not trigger_held:
-		_spray_decay += delta
-		if _spray_decay > 0.12:
-			_spray_shots = maxi(_spray_shots - 1, 0)
-			_spray_decay = 0.0
 	if not alive:
 		holding_grenade = false
 		if _was_bleeding or _was_regenerating:
@@ -315,8 +306,6 @@ func try_fire(origin: Vector3, direction: Vector3, aiming: bool) -> bool:
 	state.consume_shot(rate_mult)
 	protected_until = 0.0
 	last_shot_at = clock
-	_spray_shots = mini(_spray_shots + 1, 14)
-	_spray_decay = 0.0
 	var data := state.data
 	Sfx.shot(data, origin, self is Player, state.is_suppressed())
 	if not state.is_suppressed():
@@ -346,9 +335,6 @@ func current_spread(aiming: bool) -> float:
 	var spread := state.effective_aim_spread() if aiming else state.effective_hip_spread()
 	var speed := Vector2(velocity.x, velocity.z).length()
 	spread *= 1.0 + speed * (0.04 if aiming else 0.12)
-	# First 3 shots stay tight; sustained spray blooms up to +50% (gd.html).
-	if _spray_shots > 3:
-		spread *= 1.0 + minf(float(_spray_shots - 3) * 0.06, 0.5)
 	if not is_on_floor():
 		spread *= 1.8
 	if crouching:

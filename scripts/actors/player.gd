@@ -8,11 +8,10 @@ const WALK_SPEED := 5.0
 const SPRINT_SPEED := 7.6
 const CROUCH_SPEED := 2.6
 const SLIDE_SPEED := 10.5
-const SLIDE_JUMP_SPEED := 8.8
 const SLIDE_TIME := 0.7
 const JUMP_VELOCITY := 7.0
 const GROUND_ACCEL := 55.0
-const AIR_ACCEL := 11.0
+const AIR_ACCEL := 14.0
 const MOUSE_SENSITIVITY := 0.0022
 const TOUCH_SENSITIVITY := 0.0042
 
@@ -39,7 +38,6 @@ var _was_on_floor := true
 var _shake_time := 0.0
 var _death_time := 0.0
 var _slide_left := 0.0
-var _slide_jump_left := 0.0
 var _slide_direction := Vector3.ZERO
 var _hurt_from := Vector3.ZERO
 var _aim_toggled := false
@@ -102,7 +100,6 @@ func spawn_at(point: Transform3D, loadout: Array[WeaponData], attach_maps: Array
 	_trauma = 0.0
 	_death_time = 0.0
 	_slide_left = 0.0
-	_slide_jump_left = 0.0
 	_recoil_pending = Vector2.ZERO
 	_fov_kick = 0.0
 	_last_whiz_ms = -1000
@@ -273,7 +270,6 @@ func _move(delta: float, can_act: bool) -> void:
 	var wants_sprint := Input.is_action_pressed("sprint") or touch_move.y < -0.92
 	sprinting = wants_sprint and input.y < -0.5 and not aiming and not Input.is_action_pressed("fire")
 	_slide_left = maxf(_slide_left - delta, 0.0)
-	_slide_jump_left = maxf(_slide_jump_left - delta, 0.0)
 	if sprinting and crouching and _slide_left <= 0.0:
 		set_crouching(false)
 	var speed := WALK_SPEED
@@ -288,12 +284,6 @@ func _move(delta: float, can_act: bool) -> void:
 	if _slide_left > 0.0:
 		target = _slide_direction * lerpf(CROUCH_SPEED, SLIDE_SPEED, sqrt(_slide_left / SLIDE_TIME)) * move_factor()
 		accel = 90.0
-	elif not is_on_floor() and _slide_jump_left > 0.0:
-		# Preserve slide-jump momentum in air (~15% faster than sprint).
-		var current_flat := Vector3(velocity.x, 0, velocity.z)
-		if current_flat.length() > SLIDE_JUMP_SPEED * move_factor():
-			target = current_flat.normalized() * SLIDE_JUMP_SPEED * move_factor()
-			accel = 4.0
 	var flat := Vector3(velocity.x, 0, velocity.z).move_toward(target, accel * delta)
 	velocity.x = flat.x
 	velocity.z = flat.z
@@ -303,10 +293,7 @@ func _move(delta: float, can_act: bool) -> void:
 		if crouching and _slide_left <= 0.0:
 			set_crouching(false)
 		else:
-			if _slide_left > 0.0:
-				_slide_jump_left = 0.65
-				velocity.x = _slide_direction.x * SLIDE_JUMP_SPEED * move_factor()
-				velocity.z = _slide_direction.z * SLIDE_JUMP_SPEED * move_factor()
+			# Jumping out of a slide keeps its speed.
 			_slide_left = 0.0
 			set_crouching(false)
 			velocity.y = JUMP_VELOCITY
@@ -431,8 +418,7 @@ func _on_shot_fired(data: WeaponData) -> void:
 	var damp := 0.72 if crouching else 1.0
 	var state := weapon()
 	var rec := state.effective_recoil() if state != null else data.recoil
-	var spray_sway := sin(float(_spray_shots) * 0.85) * 0.35 if _spray_shots > 4 else randf_range(-0.35, 0.35)
-	_recoil_pending += Vector2(spray_sway, 1.15) * deg_to_rad(rec) * damp
+	_recoil_pending += Vector2(randf_range(-0.4, 0.4), 1.15) * deg_to_rad(rec) * damp
 	shake(0.07 + rec * 0.05)
 	# Camera punch: a short FOV kick and roll impulse that follow the weapon class.
 	var aim_now := smoothstep(0.0, 1.0, view_model.aim_blend)
